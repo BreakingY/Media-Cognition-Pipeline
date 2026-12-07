@@ -166,4 +166,43 @@ private:
     std::shared_ptr<DistributorNode> distributor_;
 }; 
 #endif // DETECTION_HYGON
+#if defined(DETECTION_ROCKCHIP)
+#include <rknn_api.h>
+#include <im2d.hpp>
+#include <rga.h>
+// https://github.com/airockchip/rknn-toolkit2
+// ultralytics/ultralytics
+class YoloDetectionNode{
+public:
+    YoloDetectionNode(std::string eng_path, int device_id/*忽略*/);
+    ~YoloDetectionNode();
+    int Inference(const int batch_size);
+    void SetDataNode(std::shared_ptr<CollectorNode> collector = nullptr, std::shared_ptr<RelayNode> relayer = nullptr, std::shared_ptr<DistributorNode> distributor = nullptr);
+    void DetectThreadLoop();
+private:
+    std::string eng_path_;
+    int device_id_;
+    rknn_context ctx_ = 0;
+    std::vector<rknn_tensor_attr> input_attrs_;
+    std::vector<rknn_tensor_attr> output_attrs_;
+    std::vector<rknn_input> inputs_;
+    std::vector<rknn_output> outputs_;
+    int batch_size_ = 1;
+    int input_h_;
+    int input_w_;
+    int channel_;
+    int scores_idx_ = -1;
+    int boxes_idx_ = -1;
+    static constexpr const char *class_names_[] = {COCO_CLASS_NAMES_LIST};
+    void* intput_ptr_ = nullptr;
+    std::vector<rga_buffer_handle_t> input_handles_;
+
+    std::thread worker_;
+    bool abort_ = false;
+    bool thread_run_flag_ = false;
+    std::shared_ptr<CollectorNode> collector_;
+    std::shared_ptr<RelayNode> relayer_;
+    std::shared_ptr<DistributorNode> distributor_;
+}; 
+#endif // DETECTION_ROCKCHIP
 #endif // YOLO_DETECTION_NODE_H

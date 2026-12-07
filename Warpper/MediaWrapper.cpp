@@ -8,7 +8,7 @@ static int64_t GetCurrentTimeMs()
 MediaWrapper::MediaWrapper(const char *input, const char *output, const char *eng_path, int device_id)
 {
     device_id_ = device_id;
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
     eng_path_ = eng_path;
     DetectModelInit(eng_path_, device_id_);
 #endif
@@ -123,7 +123,7 @@ void MediaWrapper::OnVideoData(VideoData data)
         hard_decoder_->SetFrameFetchCallback(static_cast<DecDataCallListner *>(this));
 #if defined(USE_DVPP_MPI) || defined(USE_NVIDIA_X86) || defined(USE_NVIDIA_ARM) || defined(USE_MPP)
         hard_decoder_->Init(device_id_, width_, height_); // dvpp nvidia mpp
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) // || defined(DETECTION_HYGON) 海光没有视频编解码(使用软件编解码)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP) // || defined(DETECTION_HYGON) 海光没有视频编解码(使用软件编解码)
         hard_decoder_->SetDeviceFlag();
         log_debug("use device image ptr");
 #endif
@@ -199,7 +199,7 @@ void MediaWrapper::OnRGBData(VideoFrame frame)
     return;
 #endif
     // 拿到解码后的图像就可以根据自己的业务需求进行处理，例如：AI识别、opencv检测、图像渲染等。
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
     if(context_ == nullptr){
         context_ = AddStream(static_cast<InferDataListner *>(this), width_, height_, fps_);
     }
@@ -227,7 +227,9 @@ void MediaWrapper::OnRGBData(VideoFrame frame)
 #elif defined(USE_DVPP_MPI)
         hard_encoder_ = new HardVideoEncoder();
         hard_encoder_->SetDevice(device_id_);
-#else
+#elif defined(USE_MPP)
+        hard_encoder_ = new HardVideoEncoder();
+#else // USE_FFMPEG_SOFT USE_FFMPEG_NVIDIA
         hard_encoder_ = new HardVideoEncoder();
 #endif
         hard_encoder_->Init(dec_frame.frame, fps_);
@@ -253,7 +255,9 @@ void MediaWrapper::PyAddVideoFrame(cv::Mat frame){
 #elif defined(USE_DVPP_MPI)
         hard_encoder_ = new HardVideoEncoder();
         hard_encoder_->SetDevice(device_id_);
-#else
+#elif defined(USE_MPP)
+        hard_encoder_ = new HardVideoEncoder();
+#else // USE_FFMPEG_SOFT USE_FFMPEG_NVIDIA
         hard_encoder_ = new HardVideoEncoder();
 #endif
         hard_encoder_->Init(frame, fps_);
@@ -263,7 +267,7 @@ void MediaWrapper::PyAddVideoFrame(cv::Mat frame){
     return;
 }
 #endif
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
 static void DetectDraw(cv::Mat& img, DetectionInfo& info) {
     for (const auto& det : info.dets) {
         std::string label = "id:" + std::to_string(det.track_id);
@@ -304,7 +308,9 @@ void MediaWrapper::OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timest
 #elif defined(USE_DVPP_MPI)
         hard_encoder_ = new HardVideoEncoder();
         hard_encoder_->SetDevice(device_id_);
-#else
+#elif defined(USE_MPP)
+        hard_encoder_ = new HardVideoEncoder();
+#else // USE_FFMPEG_SOFT USE_FFMPEG_NVIDIA
         hard_encoder_ = new HardVideoEncoder();
 #endif
         hard_encoder_->Init(img, fps_);
@@ -584,7 +590,7 @@ MediaWrapper::~MediaWrapper()
         free(buffer_pcm_);
         buffer_pcm_ = nullptr;
     }
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
     EndStream(context_);
 #endif
     log_debug("~MediaWrapper");

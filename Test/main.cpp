@@ -4,7 +4,7 @@
 int main(int argc, char **argv)
 {
     spdlog::set_level(spdlog::level::debug);
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
     if (argc < 4) {
         log_info("only support H264/H265 AAC");
         log_info("./bin input ouput model_path");
@@ -21,7 +21,7 @@ int main(int argc, char **argv)
 #if defined(USE_DVPP_MPI) || defined(DETECTION_ASCEND)
     aclInit(NULL);
 #endif
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
     MediaWrapper *test = new MediaWrapper(argv[1], argv[2], argv[3]);
 #else
     MediaWrapper *test = new MediaWrapper(argv[1], argv[2]);

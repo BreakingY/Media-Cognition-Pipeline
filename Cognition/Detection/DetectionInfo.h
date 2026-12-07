@@ -1,4 +1,4 @@
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
 #ifndef DETECTION_INFO_H
 #define DETECTION_INFO_H
 #include <iostream>
@@ -56,4 +56,4 @@ typedef struct DetectionInfoSt {
     std::vector<std::string> class_names;
 }DetectionInfo;
 #endif // DETECTION_INFO_H
-#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON
+#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON DETECTION_ROCKCHIP

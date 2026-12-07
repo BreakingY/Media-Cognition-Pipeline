@@ -1,4 +1,4 @@
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
 #ifndef DATA_CHANNEL_H
 #define DATA_CHANNEL_H
 
@@ -23,10 +23,15 @@
 #include <hi_dvpp.h>
 #include <ops/acl_dvpp.h>
 #endif
+#if defined(DETECTION_ROCKCHIP)
+#include <rknn_api.h>
+#include <im2d.hpp>
+#include <rga.h>
+#endif
 #include "DetectionInfo.h"
 #include "log_helpers.h"
 #include "TimeMetrics.h"
-
+#define ALIGN(a, n) (((a) + (n) - 1) / (n) * (n))
 /// =======================
 /// Infer Data Listener
 /// =======================
@@ -45,12 +50,15 @@ public:
         CHECK_DVPP_MPI(hi_mpi_dvpp_malloc(0, &addr, oneBlockSize * blocks));
 #elif defined(DETECTION_NVIDIA)
         CHECK_CUDA(cudaMalloc((void**)&addr, oneBlockSize * blocks));
+#elif defined(DETECTION_ROCKCHIP)
+        addr = malloc(oneBlockSize * blocks);
 #else
         log_error("Macro error")
 #endif
         auto* base = static_cast<unsigned char*>(addr);
         for (unsigned char* ptr = base; ptr < base + oneBlockSize * blocks; ptr += oneBlockSize) {
             dataList_.push_back(ptr);
+            dataList_bak_.push_back(ptr);
         }
     }
 
@@ -63,6 +71,11 @@ public:
 #elif defined(DETECTION_NVIDIA)
         if (addr) {
             CHECK_CUDA(cudaFree(addr));
+            addr = nullptr;
+        }
+#elif defined(DETECTION_ROCKCHIP)
+        if (addr) {
+            free(addr);
             addr = nullptr;
         }
 #else
@@ -100,7 +113,8 @@ public:
 
         cond_.notify_one();
     }
-
+public:
+    std::vector<void*> dataList_bak_;
 private:
     std::list<void*> dataList_;
     std::mutex mutex_;
@@ -118,6 +132,9 @@ struct QueueContext {
     int width;
     int height;
     TimeMetrics time_for_log;
+/////////////////////////////////////////////////////////
+// 传入数据为cv::Mat时候用，用于把cv::Mat拷贝至设备显存
+// ROCKCHIP无此分支，因为ROCKCHIP是零拷贝并且还要处理内存对齐，所以为了减少librga内存对齐处理，直接使用下面的设备地址分支)
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
     void *img_buffer{nullptr};
     void *pu8_resized{nullptr}; // yolo  Letterbox_resize_GPU
@@ -127,10 +144,18 @@ struct QueueContext {
     std::mutex mutex_buffer;
     void *img_buffer{nullptr};
 #endif
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND)
+/////////////////////////////////////////////////////////
+// 传入数据为设备地址时候使用
+// HYGON没有视频编解码，所以无此分支
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
     GPUMemPool *mempool{nullptr};
     std::mutex mutex_mempool;
-    void *image_ptr{nullptr};
+    void *image_ptr{nullptr}; // only for DETECTION_NVIDIA & DETECTION_ASCEND，图像的cpu地址，把device地址拷贝至host-->cv::Mat-->渲染+视频编码
+#endif
+/////////////////////////////////////////////////////////
+#if defined(DETECTION_ROCKCHIP)
+    std::vector<rga_buffer_handle_t> img_handles;
+    std::map<void*, rga_buffer_handle_t> handles_map;
 #endif
 };
 
@@ -143,6 +168,8 @@ inline QueueContext* CreateContext(InferDataListner* listener, int width, int he
     ctx->height = height;
     return ctx;
 }
+/////////////////////////////////////////////////////////
+// cv::Mat分支
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
 inline void MemAllocate(QueueContext* ctx, int pu8_resized_w, int pu8_resized_h, int channel){
     std::unique_lock<std::mutex> guard(ctx->mutex_buffer);
@@ -162,19 +189,34 @@ inline void MemAllocate(QueueContext* ctx){
     }
 }
 #endif
-
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND)
+/////////////////////////////////////////////////////////
+// 设备地址分支
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
 inline void MemPoolAllocate(QueueContext* ctx){
     std::unique_lock<std::mutex> guard(ctx->mutex_mempool);
+    #ifdef DETECTION_ROCKCHIP
+    int w_align = ALIGN(ctx->width, 16);
+    int dec_image_size = w_align * ctx->height * 3; // MPPDecoder.cpp;image_ptr_;int dst_w_align = ALIGN(width_, 16); 
+    #else
     int dec_image_size = ctx->width * ctx->height * 3;
+    #endif
+    
     if(ctx->mempool == nullptr){
         ctx->mempool = new GPUMemPool(dec_image_size, 8, "device memory");
     }
     if(!ctx->image_ptr){
         ctx->image_ptr = (unsigned char *)malloc(dec_image_size);
     }
+    #if defined(DETECTION_ROCKCHIP)
+    for(int i = 0; i < 8; i++){
+        rga_buffer_handle_t img_handle = importbuffer_virtualaddr(ctx->mempool->dataList_bak_[i], w_align * ctx->height * 3);
+        ctx->img_handles.push_back(img_handle);
+        ctx->handles_map[ctx->mempool->dataList_bak_[i]] = img_handle;
+    }
+    #endif
 }
-#endif   
+#endif
+/////////////////////////////////////////////////////////
 inline void DestroyContext(QueueContext* ctx) {
     if(ctx){
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
@@ -189,6 +231,11 @@ inline void DestroyContext(QueueContext* ctx) {
         if(ctx->img_buffer){
             CHECK_DVPP_MPI(hi_mpi_dvpp_free(ctx->img_buffer));
             ctx->img_buffer = NULL;
+        }
+#endif
+#if defined(DETECTION_ROCKCHIP)
+        for(int i = 0; i < 8; i++){
+            releasebuffer_handle(ctx->img_handles[i]);
         }
 #endif
         if(ctx->mempool){
@@ -279,6 +326,12 @@ public:
             CHECK_ACL(aclrtMemcpy(context->image_ptr, context->width * context->height * 3, device_image_ptr, context->width * context->height * 3, ACL_MEMCPY_DEVICE_TO_HOST));
             cv::Mat frame_mat(context->height, context->width, CV_8UC3, context->image_ptr);
             packet->img = frame_mat.clone();
+        #elif defined(DETECTION_ROCKCHIP)
+            int dst_w_align = ALIGN(context->width, 16);
+            int dec_image_size = dst_w_align * context->height * 3; // MPPDecoder.cpp;image_ptr_;int dst_w_align = ALIGN(width_, 16); 
+            memcpy(addr, device_image_ptr, dec_image_size);
+            cv::Mat strided(context->height, context->width, CV_8UC3, device_image_ptr, (size_t)dst_w_align * 3);
+            strided.copyTo(packet->img); // packet->img==true，step = width*3，stride已被去掉
         #else
             log_error("Macro error")
             return;
@@ -609,4 +662,4 @@ private:
 };
 
 #endif // DATA_CHANNEL_H
-#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON
+#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON DETECTION_ROCKCHIP
