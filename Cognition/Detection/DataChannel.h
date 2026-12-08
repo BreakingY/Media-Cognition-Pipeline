@@ -19,7 +19,7 @@
 #include "log_helpers.h"
 #include "TimeMetrics.h"
 #define ALIGN(a, n) (((a) + (n) - 1) / (n) * (n))
-static constexpr int kPoolBlocks = 8; // 设备地址分支内存池块数，GPUMemPool 与 rga 句柄导入/释放处须一致
+static constexpr int kPoolBlocks = 8; // 设备地址分支内存池块数，GPUMemPool 分配处使用
 /// =======================
 /// Infer Data Listener
 /// =======================
@@ -48,7 +48,6 @@ public:
         auto* base = static_cast<unsigned char*>(addr);
         for (unsigned char* ptr = base; ptr < base + oneBlockSize * blocks; ptr += oneBlockSize) {
             dataList_.push_back(ptr);
-            dataList_bak_.push_back(ptr);
         }
     }
 
@@ -103,8 +102,6 @@ public:
 
         cond_.notify_one();
     }
-public:
-    std::vector<void*> dataList_bak_;
 private:
     std::list<void*> dataList_;
     std::mutex mutex_;
@@ -144,10 +141,6 @@ struct QueueContext {
     void *image_ptr{nullptr}; // only for DETECTION_NVIDIA & DETECTION_ASCEND，图像的cpu地址，把device地址拷贝至host-->cv::Mat-->渲染+视频编码
 #endif
 /////////////////////////////////////////////////////////
-#if defined(DETECTION_ROCKCHIP)
-    std::vector<rga_buffer_handle_t> img_handles;
-    std::map<void*, rga_buffer_handle_t> handles_map;
-#endif
 };
 
 inline QueueContext* CreateContext(InferDataListner* listener, int width, int height) {
@@ -197,13 +190,6 @@ inline void MemPoolAllocate(QueueContext* ctx){
     if(!ctx->image_ptr){
         ctx->image_ptr = (unsigned char *)malloc(dec_image_size);
     }
-#if defined(DETECTION_ROCKCHIP)
-    for(int i = 0; i < kPoolBlocks; i++){
-        rga_buffer_handle_t img_handle = importbuffer_virtualaddr(ctx->mempool->dataList_bak_[i], w_align * ctx->height * 3);
-        ctx->img_handles.push_back(img_handle);
-        ctx->handles_map[ctx->mempool->dataList_bak_[i]] = img_handle;
-    }
-#endif
 }
 #endif
 /////////////////////////////////////////////////////////
@@ -224,11 +210,6 @@ inline void DestroyContext(QueueContext* ctx) {
 #if defined(DETECTION_NVIDIA)
         if(ctx->pu8_resized){
             CHECK_CUDA(cudaFree(ctx->pu8_resized));
-        }
-#endif
-#if defined(DETECTION_ROCKCHIP)
-        for(int i = 0; i < kPoolBlocks; i++){
-            releasebuffer_handle(ctx->img_handles[i]);
         }
 #endif
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)

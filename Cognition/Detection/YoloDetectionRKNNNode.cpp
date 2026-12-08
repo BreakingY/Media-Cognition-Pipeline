@@ -133,6 +133,10 @@ YoloDetectionNode::YoloDetectionNode(std::string eng_path, int device_id){
         }
     }
     log_debug("scores_idx_={}, boxes_idx_={}", scores_idx_, boxes_idx_);
+    if(scores_idx_ < 0 || boxes_idx_ < 0 || scores_idx_ == boxes_idx_){
+        log_error("model outputs are not scores(n,80,8400)/boxes(n,4,8400), check convert outputs");
+        MY_ASSERT(0);
+    }
 #else
     output_pred_ = output_attrs_[0].dims[1];
 	anchors_ = output_attrs_[0].dims[2];
@@ -140,13 +144,7 @@ YoloDetectionNode::YoloDetectionNode(std::string eng_path, int device_id){
 #endif
 
     input_ptr_ = malloc(batch_size_ * input_h_ * input_w_ * channel_);
-    int idx = 0;
-    for(int i = 0; i < batch_size_; i++){
-        rga_buffer_handle_t handle = importbuffer_virtualaddr(static_cast<uint8_t*>(input_ptr_) + idx, input_h_ * input_w_ * channel_);
-        input_handles_.push_back(handle);
-        idx += input_h_ * input_w_ * channel_;
-    }
-
+    MY_ASSERT(input_ptr_ != nullptr);
 }
 YoloDetectionNode::~YoloDetectionNode(){
     abort_ = true;
@@ -156,9 +154,6 @@ YoloDetectionNode::~YoloDetectionNode(){
         worker_.join();
     }
     rknn_destroy(ctx_);
-    for(int i = 0; i < batch_size_; i++){
-        releasebuffer_handle(input_handles_[i]);
-    }
     free(input_ptr_);
     log_debug("~YoloDetectionNode");
 }
@@ -206,8 +201,18 @@ void YoloDetectionNode::SetDataNode(std::shared_ptr<CollectorNode> collector, st
     distributor_ = distributor;
     worker_ = std::thread(&YoloDetectionNode::DetectThreadLoop, this);
 }
-int LetterBox(rga_buffer_handle_t &src_handle/*BGR*/, int src_w_align/* ALIGN(src_w, 16)*/, int src_w, int src_h,
-              rga_buffer_handle_t &dst_handle, int dst_w, int dst_h, letterbox_t &letterbox)
+/*
+ * RGA cache一致性，按数据方向分三种:
+ * 1. 设备写->设备读 (VPU解码帧->RGA): 不碰CPU cache，rga_buffer_handle_t句柄可缓存。
+ * 2. 设备写->CPU读 (RGA写image_ptr_/input_ptr_): 驱动作业后invalidate，安全，句柄可缓存。
+ * 3. CPU写->设备读 (CPU memcpy写pool块->RGA读): 新数据滞留CPU cache，硬件只读到DRAM旧数据，
+ *    这是检测框"冻结"的原因。malloc句柄必须每次LetterBox前import、后release，不能常驻
+ *    (要常驻就用dma-heap/ion的fd导入，驱动会逐作业同步cache)。
+ * 总结：CPU 写的数据滞留在 cache 里、何时回写 DRAM 不确定，而 RGA/NPU 只认 DRAM，
+ *      所以"CPU 写→硬件读"必须由驱动在作业前后做 cache 同步（fd 导入自动做，malloc+VA 靠每次 import/release 做），否则硬件读到的是旧数据。
+ */
+int LetterBox(void* src_bgr/*BGR*/, int src_size, int src_w_align/* ALIGN(src_w, 16)*/, int src_w, int src_h,
+              void* dst_rgb, int dst_size, int dst_w, int dst_h, letterbox_t &letterbox)
 {
     int resize_w = dst_w, resize_h = dst_h;
     float scale = 1.0f;
@@ -237,21 +242,37 @@ int LetterBox(rga_buffer_handle_t &src_handle/*BGR*/, int src_w_align/* ALIGN(sr
     letterbox.x_pad = drect_x;
     letterbox.y_pad = drect_y;
 
-    // 句柄已在 Init 时 import，这里只填描述结构，无分配
+    rga_buffer_handle_t src_handle = importbuffer_virtualaddr(src_bgr, src_size);
+    rga_buffer_handle_t dst_handle = importbuffer_virtualaddr(dst_rgb, dst_size);
+    if(src_handle <= 0 || dst_handle <= 0){
+        log_error("rga import fail! src_handle:{} dst_handle:{}", src_handle, dst_handle);
+        if(src_handle > 0){
+            releasebuffer_handle(src_handle);
+        }
+        if(dst_handle > 0){
+            releasebuffer_handle(dst_handle);
+        }
+        return -1;
+    }
     rga_buffer_t src = wrapbuffer_handle(src_handle, src_w, src_h, RK_FORMAT_BGR_888, src_w_align, src_h);
     rga_buffer_t dst = wrapbuffer_handle(dst_handle, dst_w, dst_h, RK_FORMAT_RGB_888, dst_w, dst_h);
 
+    IM_STATUS st;
     rga_buffer_t pat; 
     memset(&pat, 0, sizeof(pat));
     im_rect srect = {0, 0, src_w, src_h};
     im_rect drect = {drect_x, drect_y, resize_w, resize_h};
     im_rect prect; 
     memset(&prect, 0, sizeof(prect));
-    IM_STATUS st = improcess(src, dst, pat, srect, drect, prect, 0);
+    st = improcess(src, dst, pat, srect, drect, prect, 0);
     if(st != IM_STATUS_SUCCESS){
         log_error("improcess fail: {}", imStrError(st));
+        releasebuffer_handle(src_handle);
+        releasebuffer_handle(dst_handle);
         return -1; 
     }
+    releasebuffer_handle(src_handle);
+    releasebuffer_handle(dst_handle);
     return 0;
 }
 #ifdef TWO_OUTPUTS
@@ -518,35 +539,35 @@ void YoloDetectionNode::DetectThreadLoop(){
             continue;
         }
         std::vector<letterbox_t> res_pre;
+        std::vector<ImgPacket*> used_packets;
         TimeMetrics t;
         t.startTimer();
+        size_t slot_size = (size_t)input_h_ * input_w_ * channel_;
         for(int i = 0; i < packets.size(); i++){  
             ImgPacket* packet = packets[i];
-            void *img_buffer;
             int w_align = ALIGN(packet->context->width, 16);
             int dec_image_size = w_align * packet->context->height * 3; // MPPDecoder.cpp;image_ptr_;int dst_w_align = ALIGN(width_, 16); 
             if(!packet->use_ptr){
-                // not use
-            }
-            else{
-                img_buffer = packet->device_image_ptr;
-            }
-            letterbox_t letterbox;
-            auto it = packet->context->handles_map.find(img_buffer);
-            if(it == packet->context->handles_map.end()){
-                log_error("no handle for {}", img_buffer);
+                log_error("ROCKCHIP detection only support device image ptr");
+                delete packet;
                 continue;
             }
-            rga_buffer_handle_t img_handle = it->second;
-            rga_buffer_handle_t &dst_handle = input_handles_[i];
-            size_t slot_size = (size_t)input_h_ * input_w_ * channel_;
             memset((char*)input_ptr_ + (size_t)i * slot_size, 114, slot_size);
-            LetterBox(img_handle, w_align, packet->context->width, packet->context->height, dst_handle, input_w_, input_h_, letterbox);
+            letterbox_t letterbox;
+            if(LetterBox(packet->device_image_ptr, dec_image_size, w_align, packet->context->width, packet->context->height,
+                         (char*)input_ptr_ + (size_t)i * slot_size, (int)slot_size, input_w_, input_h_, letterbox) < 0){
+                packet->context->mempool->putAddr(packet->device_image_ptr);
+                delete packet;
+                continue;
+            }
             res_pre.push_back(letterbox);
+            used_packets.push_back(packet);
         }
         int pre_time = t.stopTimer();
 
-        MY_ASSERT(packets.size() == res_pre.size());
+        if(used_packets.empty()){
+            continue;
+        }
 
         t.startTimer();
         if(Inference(batch_size_) < 0){ // 固定batch
@@ -556,7 +577,7 @@ void YoloDetectionNode::DetectThreadLoop(){
 
         t.startTimer();
         for (int b = 0; b < res_pre.size(); ++b) {
-            ImgPacket* packet = packets[b];
+            ImgPacket* packet = used_packets[b];
             letterbox_t letterbox = res_pre[b];
             int orig_h = packet->img.rows;
             int orig_w = packet->img.cols;

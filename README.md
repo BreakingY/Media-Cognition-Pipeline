@@ -95,7 +95,8 @@
   * 把`https://github.com/airockchip/librga`里面的`include`和`libs`拷贝到`third_party/rockchip/librga`里面
   * `export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:{PATH}/third_party/rockchip/librga/libs/Linux/gcc-aarch64`
   * `-DDETECTION_ROCKCHIP=ON`
-  * 固定batch: `yolo export model=yolo26s.pt format=onnx imgsz=640 batch=<1/2/3/4>` && `pip3 install rknn-toolkit2` && `cd script` && `python3 rknn_convert.py yolo26s.onnx rk3588`
+  * 固定batch: `yolo export model=yolo26s.pt format=onnx imgsz=640 batch=<1/3/4>` && `pip3 install rknn-toolkit2` && `cd script` && `python3 rknn_convert.py yolo26s.onnx rk3588`
+  * batch size为2的时候目标框会出现缩框的现象
   * 输出有两个版本(1个yolo原始输出；2个截断的输出-默认)，通过TWO_OUTPUTS控制，1个yolo原始输出的时候时延也比2个截断的输出的时延高，动态batch存在问题，无法支持
 * YOLO26: 动态batch, 80个类别
 * ultralytics版本要求>=8.4.10

@@ -192,14 +192,13 @@ private:
     int input_w_;
     int channel_;
     // 两个输出的id
-    int scores_idx_;
-    int boxes_idx_;
+    int scores_idx_ = -1;
+    int boxes_idx_ = -1;
     // 原始输出
     int output_pred_; // e2e: max_det(300); one2many: 4 + num_classes
 	int anchors_; // e2e: 字段数(6); one2many: 锚点总数(8400)
     static constexpr const char *class_names_[] = {COCO_CLASS_NAMES_LIST};
     void* input_ptr_ = nullptr;
-    std::vector<rga_buffer_handle_t> input_handles_;
 
     std::thread worker_;
     bool abort_ = false;
