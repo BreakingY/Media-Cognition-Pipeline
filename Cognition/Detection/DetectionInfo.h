@@ -1,4 +1,5 @@
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#include "McpDetectionConfig.h"
+#ifdef MCP_DETECTION
 #ifndef DETECTION_INFO_H
 #define DETECTION_INFO_H
 #include <iostream>
@@ -43,7 +44,7 @@
     } while (0)
 #endif
 #else
-// It's impossible for this to happen
+
 #endif
 typedef struct DetectionSt {
     cv::Rect2f box;   // l_x, l_y, w, h
@@ -56,4 +57,4 @@ typedef struct DetectionInfoSt {
     std::vector<std::string> class_names;
 }DetectionInfo;
 #endif // DETECTION_INFO_H
-#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON DETECTION_ROCKCHIP
+#endif // MCP_DETECTION

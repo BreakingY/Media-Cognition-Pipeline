@@ -1,4 +1,5 @@
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#include "McpDetectionConfig.h"
+#ifdef MCP_DETECTION
 #ifndef DATA_CHANNEL_H
 #define DATA_CHANNEL_H
 
@@ -14,24 +15,11 @@
 #include <unordered_map>
 
 #include <opencv2/opencv.hpp>
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
-#include <cuda_runtime.h>
-#endif
-#if defined(DETECTION_ASCEND)
-#include <acl.h>
-#include <acl_rt.h>
-#include <hi_dvpp.h>
-#include <ops/acl_dvpp.h>
-#endif
-#if defined(DETECTION_ROCKCHIP)
-#include <rknn_api.h>
-#include <im2d.hpp>
-#include <rga.h>
-#endif
 #include "DetectionInfo.h"
 #include "log_helpers.h"
 #include "TimeMetrics.h"
 #define ALIGN(a, n) (((a) + (n) - 1) / (n) * (n))
+static constexpr int kPoolBlocks = 8; // 设备地址分支内存池块数，GPUMemPool 与 rga 句柄导入/释放处须一致
 /// =======================
 /// Infer Data Listener
 /// =======================
@@ -39,6 +27,8 @@ class InferDataListner {
 public:
     virtual void OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timestamp) = 0;
 };
+// GPUMemPool 仅设备零拷贝路径使用，HYGON 不需要此池
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
 /// =======================
 /// GPUMemPool
 /// =======================
@@ -53,7 +43,7 @@ public:
 #elif defined(DETECTION_ROCKCHIP)
         addr = malloc(oneBlockSize * blocks);
 #else
-        log_error("Macro error")
+        log_error("Macro error");
 #endif
         auto* base = static_cast<unsigned char*>(addr);
         for (unsigned char* ptr = base; ptr < base + oneBlockSize * blocks; ptr += oneBlockSize) {
@@ -79,7 +69,7 @@ public:
             addr = nullptr;
         }
 #else
-        log_error("Macro error")
+        log_error("Macro error");
 #endif 
     }
 
@@ -123,6 +113,8 @@ private:
     void* addr = nullptr;
     std::string logName;
 };
+#endif // GPUMemPool
+
 /// =======================
 /// Queue Context
 /// =======================
@@ -135,14 +127,13 @@ struct QueueContext {
 /////////////////////////////////////////////////////////
 // 传入数据为cv::Mat时候用，用于把cv::Mat拷贝至设备显存
 // ROCKCHIP无此分支，因为ROCKCHIP是零拷贝并且还要处理内存对齐，所以为了减少librga内存对齐处理，直接使用下面的设备地址分支)
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON) || defined(DETECTION_ASCEND)
     void *img_buffer{nullptr};
-    void *pu8_resized{nullptr}; // yolo  Letterbox_resize_GPU
     std::mutex mutex_buffer;
 #endif
-#if defined(DETECTION_ASCEND)
-    std::mutex mutex_buffer;
-    void *img_buffer{nullptr};
+// pu8_resized 仅 NVIDIA 的 NPP letterbox 路径(USE_NPP)需要
+#if defined(DETECTION_NVIDIA)
+    void *pu8_resized{nullptr}; // yolo  Letterbox_resize_GPU
 #endif
 /////////////////////////////////////////////////////////
 // 传入数据为设备地址时候使用
@@ -169,75 +160,78 @@ inline QueueContext* CreateContext(InferDataListner* listener, int width, int he
     return ctx;
 }
 /////////////////////////////////////////////////////////
-// cv::Mat分支
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
-inline void MemAllocate(QueueContext* ctx, int pu8_resized_w, int pu8_resized_h, int channel){
+// cv::Mat分支（ROCKCHIP 零拷贝无此函数）
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON) || defined(DETECTION_ASCEND)
+inline void MemAllocate(QueueContext* ctx, int pu8_resized_w = 0, int pu8_resized_h = 0, int channel = 3){
     std::unique_lock<std::mutex> guard(ctx->mutex_buffer);
     if(ctx->img_buffer == nullptr){
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
         CHECK_CUDA(cudaMalloc(&ctx->img_buffer, ctx->width * ctx->height * 3));
+#elif defined(DETECTION_ASCEND)
+        CHECK_ACL(hi_mpi_dvpp_malloc(0, &ctx->img_buffer, ctx->width * ctx->height * 3));
+#endif
     }
+#if defined(DETECTION_NVIDIA)
+    // pu8_resized 仅 NPP 版本预处理(USE_NPP)使用，默认的自定义 kernel 预处理路径不用
     if(ctx->pu8_resized == nullptr){
         CHECK_CUDA(cudaMalloc(&ctx->pu8_resized, pu8_resized_w * pu8_resized_h * channel));
     }
-}
 #endif
-#if defined(DETECTION_ASCEND)
-inline void MemAllocate(QueueContext* ctx){
-    std::unique_lock<std::mutex> guard(ctx->mutex_buffer);
-    if(ctx->img_buffer == nullptr){
-        CHECK_ACL(hi_mpi_dvpp_malloc(0, &ctx->img_buffer, ctx->width * ctx->height * 3));
-    }
 }
 #endif
 /////////////////////////////////////////////////////////
-// 设备地址分支
+// 设备地址分支（HYGON 无视频编解码，不走设备零拷贝路径，故无此函数）
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
 inline void MemPoolAllocate(QueueContext* ctx){
     std::unique_lock<std::mutex> guard(ctx->mutex_mempool);
-    #ifdef DETECTION_ROCKCHIP
+#if defined(DETECTION_ROCKCHIP)
     int w_align = ALIGN(ctx->width, 16);
     int dec_image_size = w_align * ctx->height * 3; // MPPDecoder.cpp;image_ptr_;int dst_w_align = ALIGN(width_, 16); 
-    #else
+#else
     int dec_image_size = ctx->width * ctx->height * 3;
-    #endif
+#endif
     
     if(ctx->mempool == nullptr){
-        ctx->mempool = new GPUMemPool(dec_image_size, 8, "device memory");
+        ctx->mempool = new GPUMemPool(dec_image_size, kPoolBlocks, "device memory");
     }
     if(!ctx->image_ptr){
         ctx->image_ptr = (unsigned char *)malloc(dec_image_size);
     }
-    #if defined(DETECTION_ROCKCHIP)
-    for(int i = 0; i < 8; i++){
+#if defined(DETECTION_ROCKCHIP)
+    for(int i = 0; i < kPoolBlocks; i++){
         rga_buffer_handle_t img_handle = importbuffer_virtualaddr(ctx->mempool->dataList_bak_[i], w_align * ctx->height * 3);
         ctx->img_handles.push_back(img_handle);
         ctx->handles_map[ctx->mempool->dataList_bak_[i]] = img_handle;
     }
-    #endif
+#endif
 }
 #endif
 /////////////////////////////////////////////////////////
 inline void DestroyContext(QueueContext* ctx) {
     if(ctx){
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
+// img_buffer：NVIDIA / HYGON 与 ASCEND 都释放，仅 API 不同
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON) || defined(DETECTION_ASCEND)
         if(ctx->img_buffer){
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
             CHECK_CUDA(cudaFree(ctx->img_buffer));
+#elif defined(DETECTION_ASCEND)
+            CHECK_DVPP_MPI(hi_mpi_dvpp_free(ctx->img_buffer));
+            ctx->img_buffer = NULL;
+#endif
         }
+#endif
+// pu8_resized：仅 NVIDIA 拥有该成员
+#if defined(DETECTION_NVIDIA)
         if(ctx->pu8_resized){
             CHECK_CUDA(cudaFree(ctx->pu8_resized));
         }
 #endif
-#if defined(DETECTION_ASCEND)
-        if(ctx->img_buffer){
-            CHECK_DVPP_MPI(hi_mpi_dvpp_free(ctx->img_buffer));
-            ctx->img_buffer = NULL;
-        }
-#endif
 #if defined(DETECTION_ROCKCHIP)
-        for(int i = 0; i < 8; i++){
+        for(int i = 0; i < kPoolBlocks; i++){
             releasebuffer_handle(ctx->img_handles[i]);
         }
 #endif
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
         if(ctx->mempool){
             delete ctx->mempool;
             ctx->mempool = nullptr;
@@ -246,6 +240,7 @@ inline void DestroyContext(QueueContext* ctx) {
             free(ctx->image_ptr);
             ctx->image_ptr = nullptr;
         }
+#endif
         delete ctx;
     }
 }
@@ -308,34 +303,32 @@ public:
     }
 
     inline void Push(void* device_image_ptr, int64_t timestamp/*ms*/, QueueContext* context) {
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
         MemPoolAllocate(context);
         void *addr = context->mempool->getAddr();
         if(addr == nullptr){ // 任务忙，丢帧
             return;
         }
         ImgPacket *packet = new ImgPacket();
-        #if defined(DETECTION_NVIDIA)
-            CHECK_CUDA(cudaMemcpy(addr, device_image_ptr, context->width * context->height * 3, cudaMemcpyDeviceToDevice));
+#if defined(DETECTION_NVIDIA)
+        CHECK_CUDA(cudaMemcpy(addr, device_image_ptr, context->width * context->height * 3, cudaMemcpyDeviceToDevice));
 
-            CHECK_CUDA(cudaMemcpy(context->image_ptr, device_image_ptr, context->width * context->height * 3, cudaMemcpyDeviceToHost));
-            cv::Mat frame_mat(context->height, context->width, CV_8UC3, context->image_ptr);
-            packet->img = frame_mat.clone();
-        #elif defined(DETECTION_ASCEND)
-            CHECK_ACL(aclrtMemcpy(addr, context->width * context->height * 3, device_image_ptr, context->width * context->height * 3, ACL_MEMCPY_DEVICE_TO_DEVICE));
+        CHECK_CUDA(cudaMemcpy(context->image_ptr, device_image_ptr, context->width * context->height * 3, cudaMemcpyDeviceToHost));
+        cv::Mat frame_mat(context->height, context->width, CV_8UC3, context->image_ptr);
+        packet->img = frame_mat.clone();
+#elif defined(DETECTION_ASCEND)
+        CHECK_ACL(aclrtMemcpy(addr, context->width * context->height * 3, device_image_ptr, context->width * context->height * 3, ACL_MEMCPY_DEVICE_TO_DEVICE));
 
-            CHECK_ACL(aclrtMemcpy(context->image_ptr, context->width * context->height * 3, device_image_ptr, context->width * context->height * 3, ACL_MEMCPY_DEVICE_TO_HOST));
-            cv::Mat frame_mat(context->height, context->width, CV_8UC3, context->image_ptr);
-            packet->img = frame_mat.clone();
-        #elif defined(DETECTION_ROCKCHIP)
-            int dst_w_align = ALIGN(context->width, 16);
-            int dec_image_size = dst_w_align * context->height * 3; // MPPDecoder.cpp;image_ptr_;int dst_w_align = ALIGN(width_, 16); 
-            memcpy(addr, device_image_ptr, dec_image_size);
-            cv::Mat strided(context->height, context->width, CV_8UC3, device_image_ptr, (size_t)dst_w_align * 3);
-            strided.copyTo(packet->img); // packet->img==true，step = width*3，stride已被去掉
-        #else
-            log_error("Macro error")
-            return;
-        #endif 
+        CHECK_ACL(aclrtMemcpy(context->image_ptr, context->width * context->height * 3, device_image_ptr, context->width * context->height * 3, ACL_MEMCPY_DEVICE_TO_HOST));
+        cv::Mat frame_mat(context->height, context->width, CV_8UC3, context->image_ptr);
+        packet->img = frame_mat.clone();
+#elif defined(DETECTION_ROCKCHIP)
+        int dst_w_align = ALIGN(context->width, 16);
+        int dec_image_size = dst_w_align * context->height * 3; // MPPDecoder.cpp;image_ptr_;int dst_w_align = ALIGN(width_, 16);
+        memcpy(addr, device_image_ptr, dec_image_size);
+        cv::Mat strided(context->height, context->width, CV_8UC3, device_image_ptr, (size_t)dst_w_align * 3);
+        strided.copyTo(packet->img); // packet->img==true，step = width*3，stride已被去掉
+#endif
         packet->device_image_ptr = addr;
         packet->use_ptr = true;
         packet->timer.startTimer();
@@ -344,6 +337,9 @@ public:
         std::unique_lock<std::mutex> guard(mutex_);
         img_list_.push_back(packet);
         cond_.notify_one();
+#else
+        // HYGON：无设备零拷贝路径，此重载运行时不会被调用，仅保证其定义可编译
+#endif
     }
 
     inline std::vector<ImgPacket*> GetBatch(size_t batch_size, int &list_size) {
@@ -637,9 +633,11 @@ private:
                         log_debug("stream id:{} flow time:{}", ctx->stream_id, flow_time);
                     }
                     if (ctx && ctx->listener) {
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
                         if(packet->use_ptr && packet->device_image_ptr != nullptr && ctx->mempool != nullptr){
                             ctx->mempool->putAddr(packet->device_image_ptr);
                         }
+#endif
                         ctx->listener->OnInferData(packet->img, packet->info, packet->timestamp);
                     }
                     delete packet;
@@ -662,4 +660,4 @@ private:
 };
 
 #endif // DATA_CHANNEL_H
-#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON DETECTION_ROCKCHIP
+#endif // MCP_DETECTION

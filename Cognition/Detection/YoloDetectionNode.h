@@ -41,8 +41,8 @@ private:
     int batch_size_ = 4;
     int input_h_;
     int input_w_;
-    int output_pred_; // 4(c_x, c_y, w, h) + len(class_names)
-	int anchors_; // The total number of anchors after the fusion of three feature maps
+    int output_pred_; // e2e: max_det(300); one2many: 4 + num_classes
+	int anchors_; // e2e: 字段数(6); one2many: 锚点总数(8400)
     static constexpr const char *class_names_[] = {COCO_CLASS_NAMES_LIST};
     void* buffers_[2] = {nullptr, nullptr};
     float* output_ = nullptr;
@@ -101,8 +101,8 @@ private:
     int batch_size_ = 4;
     int input_h_;
     int input_w_;
-    int output_pred_; // 4(c_x, c_y, w, h) + len(class_names)
-	int anchors_; // The total number of anchors after the fusion of three feature maps
+    int output_pred_; // e2e: max_det(300); one2many: 4 + num_classes
+	int anchors_; // e2e: 字段数(6); one2many: 锚点总数(8400)
     static constexpr const char *class_names_[] = {COCO_CLASS_NAMES_LIST};
     float* output_prob_ = nullptr;
     int output_prob_len_;
@@ -152,8 +152,8 @@ private:
     int batch_size_ = 4;
     int input_h_;
     int input_w_;
-    int output_pred_; // 4(c_x, c_y, w, h) + len(class_names)
-	int anchors_; // The total number of anchors after the fusion of three feature maps
+    int output_pred_; // e2e: max_det(300); one2many: 4 + num_classes
+	int anchors_; // e2e: 字段数(6); one2many: 锚点总数(8400)
     static constexpr const char *class_names_[] = {COCO_CLASS_NAMES_LIST};
     void* buffers_[2] = {nullptr, nullptr};
     float* output_ = nullptr;
@@ -191,10 +191,14 @@ private:
     int input_h_;
     int input_w_;
     int channel_;
-    int scores_idx_ = -1;
-    int boxes_idx_ = -1;
+    // 两个输出的id
+    int scores_idx_;
+    int boxes_idx_;
+    // 原始输出
+    int output_pred_; // e2e: max_det(300); one2many: 4 + num_classes
+	int anchors_; // e2e: 字段数(6); one2many: 锚点总数(8400)
     static constexpr const char *class_names_[] = {COCO_CLASS_NAMES_LIST};
-    void* intput_ptr_ = nullptr;
+    void* input_ptr_ = nullptr;
     std::vector<rga_buffer_handle_t> input_handles_;
 
     std::thread worker_;

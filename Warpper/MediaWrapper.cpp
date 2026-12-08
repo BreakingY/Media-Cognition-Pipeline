@@ -5,49 +5,40 @@ static int64_t GetCurrentTimeMs()
     auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
     return static_cast<int64_t>(time_ms);
 }
+static constexpr AVSampleFormat kPcmFmt = AV_SAMPLE_FMT_S16;
+static constexpr int kPcmChannels = 2;
+static constexpr int kPcmRate = 44100;
 MediaWrapper::MediaWrapper(const char *input, const char *output, const char *eng_path, int device_id)
 {
     device_id_ = device_id;
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#ifdef MCP_DETECTION
     eng_path_ = eng_path;
     DetectModelInit(eng_path_, device_id_);
 #endif
     size_t len = strlen(input);
     if( memcmp("rtsp://", input, strlen("rtsp://")) == 0 ){
         rtsp_client_proxy_ = new RtspClientProxy(input);
-        rtsp_client_proxy_->SetDataListner(static_cast<MediaDataListner *>(this), [this]() {
-            return this->MediaOverhandle();
-        });
+        BindSource(rtsp_client_proxy_);
     }
     else if( memcmp("rtmp://", input, strlen("rtmp://")) == 0 ){
         rtmp_pull_client_ = new RtmpPullClient(input, FLV_RTMP);
-        rtmp_pull_client_->SetDataListner(static_cast<MediaDataListner *>(this), [this]() {
-            return this->MediaOverhandle();
-        });
+        BindSource(rtmp_pull_client_);
     }
     else if( len >= 4 && memcmp(input + len - 4, ".flv", 4) == 0 ){
         rtmp_pull_client_ = new RtmpPullClient(input, FLV_FILE);
-        rtmp_pull_client_->SetDataListner(static_cast<MediaDataListner *>(this), [this]() {
-            return this->MediaOverhandle();
-        });
+        BindSource(rtmp_pull_client_);
     }
     else if( memcmp("srt://", input, strlen("srt://")) == 0 ){
         ts_demuxer_client_ = new TsDemuxerClient(input, TS_SRT);
-        ts_demuxer_client_->SetDataListner(static_cast<MediaDataListner *>(this), [this]() {
-            return this->MediaOverhandle();
-        });
+        BindSource(ts_demuxer_client_);
     }
     else if( len >= 3 && memcmp(input + len - 3, ".ts", 3) == 0 ){
         ts_demuxer_client_ = new TsDemuxerClient(input, TS_FILE);
-        ts_demuxer_client_->SetDataListner(static_cast<MediaDataListner *>(this), [this]() {
-            return this->MediaOverhandle();
-        });
+        BindSource(ts_demuxer_client_);
     }
     else if( len >= 4 && memcmp(input + len - 4, ".mp4", 4) == 0 ){
         reader_ = new MediaReader(input);
-        reader_->SetDataListner(static_cast<MediaDataListner *>(this), [this]() {
-            return this->MediaOverhandle();
-        });
+        BindSource(reader_);
     }
 
     len = strlen(output);
@@ -72,6 +63,28 @@ void MediaWrapper::MediaOverhandle()
     over_flag_ = true;
     return;
 }
+void MediaWrapper::InitEncoder(const cv::Mat& init_frame)
+{
+    if (hard_encoder_) {
+        return;
+    }
+#if defined(USE_NVIDIA_X86)
+    if(use_nv_enc_flag_){
+        hard_encoder_ = new NVHardVideoEncoder();
+    }
+    else{
+        hard_encoder_ =  new NVSoftVideoEncoder();
+    }
+#else // USE_NVIDIA_ARM / USE_DVPP_MPI / USE_MPP / USE_FFMPEG_SOFT / USE_FFMPEG_NVIDIA
+    hard_encoder_ = new HardVideoEncoder();
+#endif
+#if defined(USE_NVIDIA_X86) || defined(USE_NVIDIA_ARM) || defined(USE_DVPP_MPI) || defined(USE_MPP)
+    hard_encoder_->SetDevice(device_id_);
+#endif
+    hard_encoder_->Init(init_frame, fps_);
+    hard_encoder_->SetDataCallback(static_cast<EncDataCallListner *>(this));
+    return;
+}
 /**
  * 音视频解封装、解码
  */
@@ -79,36 +92,16 @@ void MediaWrapper::MediaOverhandle()
 void MediaWrapper::OnVideoData(VideoData data)
 {
     if(rtsp_client_proxy_){ // rtsp
-        video_type_ = rtsp_client_proxy_->GetVideoType();
-        if (video_type_ == VIDEO_NONE) {
-            log_error("only support H264/H265");
-            exit(1);
-        }
-        rtsp_client_proxy_->GetVideoCon(width_, height_, fps_);
+        FetchVideoCon(rtsp_client_proxy_);
     }
     else if(rtmp_pull_client_){ // rtmp flv
-        video_type_ = rtmp_pull_client_->GetVideoType();
-        if (video_type_ == VIDEO_NONE) {
-            log_error("only support H264/H265");
-            exit(1);
-        }
-        rtmp_pull_client_->GetVideoCon(width_, height_, fps_);
+        FetchVideoCon(rtmp_pull_client_);
     }
     else if(ts_demuxer_client_){ // srt ts
-        video_type_ = ts_demuxer_client_->GetVideoType();
-        if (video_type_ == VIDEO_NONE) {
-            log_error("only support H264/H265");
-            exit(1);
-        }
-        ts_demuxer_client_->GetVideoCon(width_, height_, fps_);
+        FetchVideoCon(ts_demuxer_client_);
     }
     else if(reader_){ // mp4 
-        video_type_ = reader_->GetVideoType();
-        if (video_type_ == VIDEO_NONE) {
-            log_error("only support H264/H265");
-            exit(1);
-        }
-        reader_->GetVideoCon(width_, height_, fps_);
+        FetchVideoCon(reader_);
     }
     if (!hard_decoder_) {
         log_debug("video_type:{} width:{} height:{} fps_:{}", video_type_ == VIDEO_H264 ? "VIDEO_H264" : "VIDEO_H265", width_, height_, fps_);
@@ -121,7 +114,7 @@ void MediaWrapper::OnVideoData(VideoData data)
         }
         hard_decoder_ = new HardVideoDecoder(type);
         hard_decoder_->SetFrameFetchCallback(static_cast<DecDataCallListner *>(this));
-#if defined(USE_DVPP_MPI) || defined(USE_NVIDIA_X86) || defined(USE_NVIDIA_ARM) || defined(USE_MPP)
+#if defined(USE_NVIDIA_X86) || defined(USE_NVIDIA_ARM) || defined(USE_DVPP_MPI) || defined(USE_MPP)
         hard_decoder_->Init(device_id_, width_, height_); // dvpp nvidia mpp
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP) // || defined(DETECTION_HYGON) 海光没有视频编解码(使用软件编解码)
         hard_decoder_->SetDeviceFlag();
@@ -143,37 +136,21 @@ void MediaWrapper::OnVideoData(VideoData data)
 void MediaWrapper::OnAudioData(AudioData data)
 {
     if(rtsp_client_proxy_){ // rtsp
-        audio_type_ = rtsp_client_proxy_->GetAudioType();
-        if (audio_type_ != AUDIO_AAC) {
-            log_error("only support AAC");
-            exit(1);
-        }
+        FetchAudioType(rtsp_client_proxy_);
     }
     else if(rtmp_pull_client_){ // rtmp flv
-        audio_type_ = rtmp_pull_client_->GetAudioType();
-        if (audio_type_ != AUDIO_AAC) {
-            log_error("only support AAC");
-            exit(1);
-        }
+        FetchAudioType(rtmp_pull_client_);
     }
     else if(ts_demuxer_client_){ // srt ts
-        audio_type_ = ts_demuxer_client_->GetAudioType();
-        if (audio_type_ != AUDIO_AAC) {
-            log_error("only support AAC");
-            exit(1);
-        }
+        FetchAudioType(ts_demuxer_client_);
     }
     else if(reader_){ // mp4
-        audio_type_ = reader_->GetAudioType();
-        if (audio_type_ != AUDIO_AAC) {
-            log_error("only support AAC");
-            exit(1);
-        }
+        FetchAudioType(reader_);
     }
     if (aac_decoder_ == nullptr) {
         log_debug("audio_type:AAC profile:{} samplerate:{} channels:{}", data.profile, data.samplerate, data.channels);
         aac_decoder_ = new AACDecoder();
-        aac_decoder_->SetResampleArg(AV_SAMPLE_FMT_S16, 2, 44100); // 重采样输出格式，解码器会把解码后的PCM数据重采样成设定的格式
+        aac_decoder_->SetResampleArg(kPcmFmt, kPcmChannels, kPcmRate); // 重采样输出格式，解码器会把解码后的PCM数据重采样成设定的格式
         aac_decoder_->SetCallback(static_cast<DecDataCallListner *>(this));
     }
     aac_decoder_->InputAACData(data.data, data.data_len); // 实时解码，不需要传递pts
@@ -199,7 +176,7 @@ void MediaWrapper::OnRGBData(VideoFrame frame)
     return;
 #endif
     // 拿到解码后的图像就可以根据自己的业务需求进行处理，例如：AI识别、opencv检测、图像渲染等。
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#ifdef MCP_DETECTION
     if(context_ == nullptr){
         context_ = AddStream(static_cast<InferDataListner *>(this), width_, height_, fps_);
     }
@@ -212,79 +189,30 @@ void MediaWrapper::OnRGBData(VideoFrame frame)
     return;
 #endif
     // 之后再把处理后的图像进行编码
-    if (!hard_encoder_) {
-#if defined(USE_NVIDIA_X86)
-        if(use_nv_enc_flag_){
-            hard_encoder_ = new NVHardVideoEncoder();
-        }
-        else{
-            hard_encoder_ =  new NVSoftVideoEncoder();
-        }
-        hard_encoder_->SetDevice(device_id_);
-#elif defined(USE_NVIDIA_ARM)
-        hard_encoder_ = new HardVideoEncoder();
-        hard_encoder_->SetDevice(device_id_);
-#elif defined(USE_DVPP_MPI)
-        hard_encoder_ = new HardVideoEncoder();
-        hard_encoder_->SetDevice(device_id_);
-#elif defined(USE_MPP)
-        hard_encoder_ = new HardVideoEncoder();
-#else // USE_FFMPEG_SOFT USE_FFMPEG_NVIDIA
-        hard_encoder_ = new HardVideoEncoder();
-#endif
-        hard_encoder_->Init(dec_frame.frame, fps_);
-        hard_encoder_->SetDataCallback(static_cast<EncDataCallListner *>(this));
-    }
+    InitEncoder(dec_frame.frame);
     hard_encoder_->AddVideoFrame(dec_frame.frame);
     return;
 }
 #if defined(MCP_PYBIND)
 void MediaWrapper::PyAddVideoFrame(cv::Mat frame){
-    if (!hard_encoder_) {
-#if defined(USE_NVIDIA_X86)
-        if(use_nv_enc_flag_){
-            hard_encoder_ = new NVHardVideoEncoder();
-        }
-        else{
-            hard_encoder_ =  new NVSoftVideoEncoder();
-        }
-        hard_encoder_->SetDevice(device_id_);
-#elif defined(USE_NVIDIA_ARM)
-        hard_encoder_ = new HardVideoEncoder();
-        hard_encoder_->SetDevice(device_id_);
-#elif defined(USE_DVPP_MPI)
-        hard_encoder_ = new HardVideoEncoder();
-        hard_encoder_->SetDevice(device_id_);
-#elif defined(USE_MPP)
-        hard_encoder_ = new HardVideoEncoder();
-#else // USE_FFMPEG_SOFT USE_FFMPEG_NVIDIA
-        hard_encoder_ = new HardVideoEncoder();
-#endif
-        hard_encoder_->Init(frame, fps_);
-        hard_encoder_->SetDataCallback(static_cast<EncDataCallListner *>(this));
-    }
+    InitEncoder(frame);
     hard_encoder_->AddVideoFrame(frame);
     return;
 }
 #endif
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#ifdef MCP_DETECTION
 static void DetectDraw(cv::Mat& img, DetectionInfo& info) {
     for (const auto& det : info.dets) {
         std::string label = "id:" + std::to_string(det.track_id);
         if (det.class_id >= 0 && det.class_id < info.class_names.size()) {
             label = info.class_names[det.class_id] + " " + label;
         }
-        cv::Scalar color(0, 255, 0);
-        if (det.class_id >= 0) {
-            int c = det.class_id * 50;
-            color = cv::Scalar(c % 255, (c * 2) % 255, (c * 3) % 255);
-        }
-        cv::rectangle(img, det.box, color, 2);
+        cv::rectangle(img, det.box, cv::Scalar(0, 255, 0), 2);
         int baseline = 0;
         cv::Size textSize = cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX, 0.5, 1, &baseline);
         cv::Point text(det.box.x, std::max(0.0f, det.box.y - 5));
 
-        cv::putText(img, label, text, cv::FONT_HERSHEY_SIMPLEX, 0.5, color, 1);
+        cv::putText(img, label, text, cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 255), 1);
     }
 }
 void MediaWrapper::OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timestamp){
@@ -293,29 +221,7 @@ void MediaWrapper::OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timest
         log_debug("pipeline delay:{}", GetCurrentTimeMs() - timestamp);
     }
     DetectDraw(img, info);
-    if (!hard_encoder_) {
-#if defined(USE_NVIDIA_X86)
-        if(use_nv_enc_flag_){
-            hard_encoder_ = new NVHardVideoEncoder();
-        }
-        else{
-            hard_encoder_ =  new NVSoftVideoEncoder();
-        }
-        hard_encoder_->SetDevice(device_id_);
-#elif defined(USE_NVIDIA_ARM)
-        hard_encoder_ = new HardVideoEncoder();
-        hard_encoder_->SetDevice(device_id_);
-#elif defined(USE_DVPP_MPI)
-        hard_encoder_ = new HardVideoEncoder();
-        hard_encoder_->SetDevice(device_id_);
-#elif defined(USE_MPP)
-        hard_encoder_ = new HardVideoEncoder();
-#else // USE_FFMPEG_SOFT USE_FFMPEG_NVIDIA
-        hard_encoder_ = new HardVideoEncoder();
-#endif
-        hard_encoder_->Init(img, fps_);
-        hard_encoder_->SetDataCallback(static_cast<EncDataCallListner *>(this));
-    }
+    InitEncoder(img);
     hard_encoder_->AddVideoFrame(img);
     return;
 }
@@ -333,13 +239,13 @@ void MediaWrapper::OnPCMData(AudioFrame frame)
         aac_encoder_ = new AACEncoder();
         // aac编码模块只接受packed模式的pcm数据
         // 和 aac_decoder_->SetResampleArg(AV_SAMPLE_FMT_S16,2,44100)保持一致即可，但如果aac_decoder_->SetResampleArg中指定了AV_SAMPLE_FMT_S16P,这里使用AV_SAMPLE_FMT_S16，数据就要转换成packed模型在送入队列
-        aac_encoder_->Init(AV_SAMPLE_FMT_S16, 2 , 44100, data_len); // 输入格式，编码器会把PCM数据重采样成AAC编码器需要的格式然后进行编码
+        aac_encoder_->Init(kPcmFmt, kPcmChannels, kPcmRate, data_len); // 输入格式，编码器会把PCM数据重采样成AAC编码器需要的格式然后进行编码
         aac_encoder_->SetCallback(static_cast<EncDataCallListner *>(this));
     }
     
     // 转换成packed在传送给aac编码模块
-    enum AVSampleFormat dst_sample_fmt = AV_SAMPLE_FMT_S16;
-    int dst_nb_channels = 2;
+    enum AVSampleFormat dst_sample_fmt = kPcmFmt;
+    int dst_nb_channels = kPcmChannels;
     int out_spb = av_get_bytes_per_sample(dst_sample_fmt);
     int buf_len = data_len * out_spb * dst_nb_channels;
     if (buffer_pcm_ == nullptr || (buffer_pcm_len_ < buf_len)) {
@@ -590,7 +496,7 @@ MediaWrapper::~MediaWrapper()
         free(buffer_pcm_);
         buffer_pcm_ = nullptr;
     }
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#ifdef MCP_DETECTION
     EndStream(context_);
 #endif
     log_debug("~MediaWrapper");

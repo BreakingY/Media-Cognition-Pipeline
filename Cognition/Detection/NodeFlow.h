@@ -1,4 +1,5 @@
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#include "McpDetectionConfig.h"
+#ifdef MCP_DETECTION
 #ifndef NODE_FLOW_H
 #define NODE_FLOW_H
 #include <iostream>
@@ -21,4 +22,4 @@ void EndStream(void* context);
 void StreamPushData(cv::Mat &img, int64_t timestamp/*图像时间戳(包括解码时延)ms*/, void* context);
 void StreamPushData(void* device_image_ptr, int64_t timestamp/*图像时间戳(包括解码时延)ms*/, void* context);
 #endif // NODE_FLOW_H
-#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON DETECTION_ROCKCHIP
+#endif // MCP_DETECTION

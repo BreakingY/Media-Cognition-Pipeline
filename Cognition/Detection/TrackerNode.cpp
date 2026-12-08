@@ -1,4 +1,5 @@
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#include "McpDetectionConfig.h"
+#ifdef MCP_DETECTION
 #include "TrackerNode.h"
 TrackerNode::TrackerNode(int fps){
     tracker_ = std::make_unique<byte_track::BYTETracker>(fps, fps * 2);
@@ -76,4 +77,4 @@ void TrackerNode::TrackThreadLoop(){
 
     }
 }
-#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON DETECTION_ROCKCHIP
+#endif // MCP_DETECTION

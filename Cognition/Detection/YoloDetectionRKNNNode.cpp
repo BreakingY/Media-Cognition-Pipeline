@@ -1,5 +1,6 @@
 #if defined(DETECTION_ROCKCHIP)
 #include "YoloDetectionNode.h"
+#define TWO_OUTPUTS
 typedef struct {
     int left;
     int top;
@@ -114,7 +115,9 @@ YoloDetectionNode::YoloDetectionNode(std::string eng_path, int device_id){
         input_w_ = input_attrs_[0].dims[2];
         channel_ = input_attrs_[0].dims[3];
     }
-    log_debug("model input height={}, width={}, channel={}", input_h_, input_w_, channel_);
+    batch_size_ = input_attrs_[0].dims[0];
+    log_debug("model input batch_size={}, height={}, width={}, channel={}", batch_size_, input_h_, input_w_, channel_);
+#ifdef TWO_OUTPUTS
     int num_classes = (int)(sizeof(class_names_)/sizeof(class_names_[0]));
     for (int i = 0; i < output_attrs_.size(); i++){
         rknn_tensor_attr attr = output_attrs_[i];
@@ -130,11 +133,16 @@ YoloDetectionNode::YoloDetectionNode(std::string eng_path, int device_id){
         }
     }
     log_debug("scores_idx_={}, boxes_idx_={}", scores_idx_, boxes_idx_);
+#else
+    output_pred_ = output_attrs_[0].dims[1];
+	anchors_ = output_attrs_[0].dims[2];
+    log_debug("output_pred_={}, anchors_={}", output_pred_, anchors_);
+#endif
 
-    intput_ptr_ = malloc(batch_size_ * input_h_ * input_w_ * channel_);
+    input_ptr_ = malloc(batch_size_ * input_h_ * input_w_ * channel_);
     int idx = 0;
     for(int i = 0; i < batch_size_; i++){
-        rga_buffer_handle_t handle = importbuffer_virtualaddr(intput_ptr_ + idx, input_h_ * input_w_ * channel_);
+        rga_buffer_handle_t handle = importbuffer_virtualaddr(static_cast<uint8_t*>(input_ptr_) + idx, input_h_ * input_w_ * channel_);
         input_handles_.push_back(handle);
         idx += input_h_ * input_w_ * channel_;
     }
@@ -151,16 +159,26 @@ YoloDetectionNode::~YoloDetectionNode(){
     for(int i = 0; i < batch_size_; i++){
         releasebuffer_handle(input_handles_[i]);
     }
-    free(intput_ptr_);
+    free(input_ptr_);
     log_debug("~YoloDetectionNode");
 }
 int YoloDetectionNode::Inference(const int batch_size){
+    int ret = 0;
+    // rknn_tensor_attr attr = input_attrs_[0];
+    // attr.dims[0] = batch_size;
+
+    // ret = rknn_set_input_shapes(ctx_, 1, &attr);
+    // if (ret != RKNN_SUCC) {
+    //     log_error("rknn_set_input_shapes fail! ret={}", ret);
+    //     return -1;
+    // }
+
     inputs_[0].index = 0;
     inputs_[0].type = RKNN_TENSOR_UINT8;
     inputs_[0].fmt = RKNN_TENSOR_NHWC;
     inputs_[0].size = batch_size * input_w_ * input_h_ * channel_;
-    inputs_[0].buf = intput_ptr_;
-    int ret = rknn_inputs_set(ctx_, inputs_.size(), inputs_.data());
+    inputs_[0].buf = input_ptr_;
+    ret = rknn_inputs_set(ctx_, inputs_.size(), inputs_.data());
     if(ret < 0){
         log_error("rknn_input_set fail! ret={}", ret);
         return -1;
@@ -236,6 +254,7 @@ int LetterBox(rga_buffer_handle_t &src_handle/*BGR*/, int src_w_align/* ALIGN(sr
     }
     return 0;
 }
+#ifdef TWO_OUTPUTS
 /*
  *原始yolo26输出：(n, 300, 6)   每行 = [x1, y1, x2, y2, score, cls_id]
  * rknn_convert.py的输出：
@@ -259,7 +278,7 @@ static std::vector<Detection> PostprocessDetections(
     float *scores_fp32 = nullptr;
     float *boxes_fp32 = nullptr;
     // Get float data (want_float=true was set in inference)
-    scores_fp32 = (float *)outputs[scores_idx].buf + batch_id * 80 * 8400;
+    scores_fp32 = (float *)outputs[scores_idx].buf + batch_id * num_classes * 8400;
     boxes_fp32 = (float *)outputs[boxes_idx].buf + batch_id * 4 * 8400;
 
     if (scores_fp32 == nullptr || boxes_fp32 == nullptr)
@@ -349,6 +368,140 @@ static std::vector<Detection> PostprocessDetections(
     }
     return dets;
 }
+#else
+// 后处理解析格式开关(换模型只改这里)：
+// 1 = YOLO26端到端(NMS-free)模型：输出[batch,300,6]每行(x1,y1,x2,y2,score,class)，图内已NMS
+// 0 = YOLO11/one-to-many模型：输出[batch,4+nc,8400]每列(cx,cy,w,h+nc个分数)，需本地解码+NMS
+#define YOLO_E2E_OUTPUT 1
+#if !YOLO_E2E_OUTPUT
+static float IoU(const cv::Rect2f& a, const cv::Rect2f& b) {
+    float inter = (a & b).area();
+    float uni = a.area() + b.area() - inter;
+    return uni <= 0.f ? 0.f : inter / uni;
+}
+
+static std::vector<int> NMS(const std::vector<Detection>& dets, float iou_thres) {
+    std::vector<int> order(dets.size());
+    for (size_t idx = 0; idx < order.size(); ++idx) {
+        order[idx] = static_cast<int>(idx);
+    }
+    std::sort(order.begin(), order.end(), [&](int i, int j){
+        return dets[i].score > dets[j].score;
+    });
+
+    std::vector<int> keep;
+    std::vector<char> removed(dets.size(), 0);
+    for (size_t _i = 0; _i < order.size(); ++_i) {
+        int i = order[_i];
+        if (removed[i]) continue;
+        keep.push_back(i);
+        for (size_t _j = _i + 1; _j < order.size(); ++_j) {
+            int j = order[_j];
+            if (removed[j]) continue;
+            if (dets[i].class_id != dets[j].class_id) continue;
+            if (IoU(dets[i].box, dets[j].box) > iou_thres) {
+                removed[j] = 1;
+            }
+        }
+    }
+    return keep;
+}
+#endif
+// 解析形状由 YOLO_E2E_OUTPUT 决定：见上方开关说明
+static std::vector<Detection> PostprocessDetections(
+    const float* feat,              // 指向单张图的输出首地址
+    int output_pred,                // e2e: max_det(300); one2many: 4 + num_classes
+    int anchors,                    // e2e: 字段数(6); one2many: 锚点总数(8400)
+    float r, float dw, float dh,    // 反 letterbox 参数
+    int orig_w, int orig_h,         // 原图大小
+    int num_classes,
+    float conf_thres = 0.5f,
+    float iou_thres  = 0.5f)
+{
+#if YOLO_E2E_OUTPUT
+    std::vector<Detection> dets;
+    dets.reserve(64);
+    for (int k = 0; k < output_pred; ++k) {
+        const float* row = feat + (size_t)k * anchors;
+        float score = row[4];
+        if (score < conf_thres) break;  // e2e输出按score降序，可直接提前结束
+        int cls = (int)row[5];
+        if (cls < 0 || cls >= num_classes) continue;
+        float x1 = (row[0] - dw) / r;
+        float y1 = (row[1] - dh) / r;
+        float x2 = (row[2] - dw) / r;
+        float y2 = (row[3] - dh) / r;
+        x1 = std::max(0.f, std::min(x1, (float)orig_w - 1.f));
+        y1 = std::max(0.f, std::min(y1, (float)orig_h - 1.f));
+        x2 = std::max(0.f, std::min(x2, (float)orig_w - 1.f));
+        y2 = std::max(0.f, std::min(y2, (float)orig_h - 1.f));
+        float ww = x2 - x1;
+        float hh = y2 - y1;
+        if (ww <= 0.f || hh <= 0.f) continue;
+        Detection d;
+        d.box = cv::Rect2f(x1, y1, ww, hh);
+        d.score = score;
+        d.class_id = cls;
+        d.track_id = -1;
+        dets.push_back(d);
+    }
+    return dets;  // 图内已完成NMS，无需本地NMS
+#else
+    std::vector<Detection> dets;
+    dets.reserve(512);
+
+    // feat 的内存布局：维度 [output_pred, anchors]
+    // 访问方式：feat[i * anchors + j]  (i: 0..output_pred-1, j: 0..anchors-1)
+    const float* cx_ptr = feat + 0 * anchors;
+    const float* cy_ptr = feat + 1 * anchors;
+    const float* w_ptr  = feat + 2 * anchors;
+    const float* h_ptr  = feat + 3 * anchors;
+    const float* cls_ptr= feat + 4 * anchors;  // 后面紧跟 num_classes * anchors
+
+    for (int j = 0; j < anchors; ++j) {
+        // 取类别最大值与 id
+        int best_c = -1;
+        float best_s = -1.f;
+        for (int c = 0; c < num_classes; ++c) {
+            float s = cls_ptr[c * anchors + j];
+            if (s > best_s) { best_s = s; best_c = c; }
+        }
+        if (best_s < conf_thres) continue;
+
+        float cx = cx_ptr[j];
+        float cy = cy_ptr[j];
+        float w  = w_ptr[j];
+        float h  = h_ptr[j];
+
+        float x = (cx - w * 0.5f - dw) / r;
+        float y = (cy - h * 0.5f - dh) / r;
+        float ww = w / r;
+        float hh = h / r;
+
+        x  = std::max(0.f, std::min(x,  (float)orig_w  - 1.f));
+        y  = std::max(0.f, std::min(y,  (float)orig_h - 1.f));
+        ww = std::max(0.f, std::min(ww, (float)orig_w  - x));
+        hh = std::max(0.f, std::min(hh, (float)orig_h - y));
+
+        if (ww <= 0.f || hh <= 0.f) continue;
+
+        Detection d;
+        d.box = cv::Rect2f(x, y, ww, hh);
+        d.score = best_s;
+        d.class_id = best_c;
+        d.track_id = -1;
+        dets.push_back(d);
+    }
+
+    // NMS
+    std::vector<int> keep = NMS(dets, iou_thres);
+    std::vector<Detection> out;
+    out.reserve(keep.size());
+    for (int idx : keep) out.push_back(dets[idx]);
+    return out;
+#endif
+}
+#endif
 void YoloDetectionNode::DetectThreadLoop(){
     thread_run_flag_ = true;
     TimeMetrics time_for_log;
@@ -387,7 +540,7 @@ void YoloDetectionNode::DetectThreadLoop(){
             rga_buffer_handle_t img_handle = it->second;
             rga_buffer_handle_t &dst_handle = input_handles_[i];
             size_t slot_size = (size_t)input_h_ * input_w_ * channel_;
-            memset((char*)intput_ptr_ + (size_t)i * slot_size, 114, slot_size);
+            memset((char*)input_ptr_ + (size_t)i * slot_size, 114, slot_size);
             LetterBox(img_handle, w_align, packet->context->width, packet->context->height, dst_handle, input_w_, input_h_, letterbox);
             res_pre.push_back(letterbox);
         }
@@ -396,7 +549,7 @@ void YoloDetectionNode::DetectThreadLoop(){
         MY_ASSERT(packets.size() == res_pre.size());
 
         t.startTimer();
-        if(Inference(packets.size()) < 0){
+        if(Inference(batch_size_) < 0){ // 固定batch
             log_error("Inference error");
         }
         int infer_time = t.stopTimer();
@@ -409,7 +562,16 @@ void YoloDetectionNode::DetectThreadLoop(){
             int orig_w = packet->img.cols;
             DetectionInfo info;
             int num_classes = (int)(sizeof(class_names_)/sizeof(class_names_[0]));
-            info.dets = PostprocessDetections(outputs_, letterbox, input_w_, input_h_, orig_w, orig_h, scores_idx_, boxes_idx_, b, num_classes, 0.5);
+#ifdef TWO_OUTPUTS
+            info.dets = PostprocessDetections(outputs_, letterbox, input_w_, input_h_, orig_w, orig_h, scores_idx_, boxes_idx_, b, num_classes, 0.5/*conf*/);
+#else
+            int one_output_len = output_pred_ * anchors_;
+            float r = letterbox.scale;
+            float dw = letterbox.x_pad;
+            float dh = letterbox.y_pad;
+            float* feat_b = (float *)outputs_[0].buf + b * one_output_len;
+            info.dets = PostprocessDetections(feat_b, output_pred_, anchors_, r, dw, dh, orig_w, orig_h, num_classes, /*conf*/0.5f, /*iou*/0.5f);
+#endif
             info.class_names = std::vector<std::string>(std::begin(class_names_),std::end(class_names_));
             packet->info = info;
             if(relayer_){

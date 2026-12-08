@@ -1,4 +1,5 @@
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#include "McpDetectionConfig.h"
+#ifdef MCP_DETECTION
 #ifndef TRACKER_NODE_H
 #define TRACKER_NODE_H
 #include <iostream>
@@ -36,4 +37,4 @@ private:
 };
 
 #endif // TRACKER_NODE_H
-#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON DETECTION_ROCKCHIP
+#endif // MCP_DETECTION

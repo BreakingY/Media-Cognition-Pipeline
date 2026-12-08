@@ -25,7 +25,8 @@ namespace py = pybind11;
 using FrameCallbackFuncVideo = std::function<void(py::array_t<uint8_t>)>;
 using FrameCallbackFuncAudio = std::function<void(py::array_t<uint8_t>, int/*单通道当本个数*/, int/*每个样本占用的字节数*/, int/*通道数量*/)>; // packed格式的pcm音频
 #endif
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#include "../Cognition/Detection/McpDetectionConfig.h"
+#ifdef MCP_DETECTION
 #if defined(USE_NVIDIA_ARM)
 // Resolve the macro conflict between x11 and eigen3 
 #ifdef Success
@@ -63,7 +64,7 @@ public:
     // for nvidia
     void UseNVEnc() {use_nv_enc_flag_ = true; return;}
 
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#ifdef MCP_DETECTION
     void OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timestamp/*OnRGBData中的时间戳 ms*/);
 #endif
 #if defined(MCP_PYBIND)
@@ -72,9 +73,9 @@ public:
      * 典型应用场景：
      *    C++负责视频采集(文件，实时流)、编解码加速、输出(文件，实时流)
      *    Python负责目标检测、人脸识别、行为分析等模型算法。
-     * 开启MCP_PYBIND时此项目仅作为媒体库使用，不能和
+     * 开启MCP_PYBIND时此项目仅作为媒体库使用，不能和DETECTION_*同时使用
      */
-    // cb：python回调函数, 接收解码图像DETECTION_*同时使用
+    // cb：python回调函数, 接收解码图像
     void InitImgPycallback(FrameCallbackFuncVideo video_cb, FrameCallbackFuncAudio audio_cb) {video_cb_ = video_cb; audio_cb_ = audio_cb;}
     // frame：python处理后的图像，用于输出到文件或推流
     void PyAddVideoFrame(cv::Mat frame);
@@ -116,7 +117,7 @@ public:
     int32_t device_id_ = 0;
     bool use_nv_enc_flag_ = false;
 
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#ifdef MCP_DETECTION
     std::string eng_path_;
     void *context_ = nullptr;
     TimeMetrics time_for_log_;
@@ -125,5 +126,27 @@ public:
     FrameCallbackFuncVideo video_cb_ = nullptr;
     FrameCallbackFuncAudio audio_cb_ = nullptr;
 #endif
+private:
+    void InitEncoder(const cv::Mat& init_frame);
+    template <class T> void BindSource(T *source) {
+        source->SetDataListner(static_cast<MediaDataListner *>(this), [this]() {
+            return this->MediaOverhandle();
+        });
+    }
+    template <class T> void FetchVideoCon(T *source) {
+        video_type_ = source->GetVideoType();
+        if (video_type_ == VIDEO_NONE) {
+            log_error("only support H264/H265");
+            exit(1);
+        }
+        source->GetVideoCon(width_, height_, fps_);
+    }
+    template <class T> void FetchAudioType(T *source) {
+        audio_type_ = source->GetAudioType();
+        if (audio_type_ != AUDIO_AAC) {
+            log_error("only support AAC");
+            exit(1);
+        }
+    }
 };
 #endif

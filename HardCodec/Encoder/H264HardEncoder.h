@@ -352,6 +352,7 @@ public:
     HardVideoEncoder();
     ~HardVideoEncoder();
     int AddVideoFrame(cv::Mat bgr_frame);
+    void SetDevice(int device_id/*忽略*/){device_id_ = device_id;}
     int Init(cv::Mat init_frame, int fps);
     void SetDataCallback(EncDataCallListner *call_func);
 
@@ -371,6 +372,7 @@ private:
     RK_S32 height_;
     RK_S32 hor_stride_;
     RK_S32 ver_stride_;
+    int32_t device_id_ = 0;
 
     std::list<cv::Mat> bgr_frames_;
     std::mutex bgr_mutex_;

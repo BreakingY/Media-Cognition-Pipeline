@@ -7,7 +7,13 @@ DEFAULT_QUANT = False
 
 # YOLO26 truncated output nodes (Sigmoid for detection scores, Mul_2 for bounding boxes)
 YOLO26_OUTPUTS = ['/model.23/Sigmoid_output_0', '/model.23/Mul_2_output_0']
-
+# 支持的动态输入形状（ONNX 输入为 NCHW）
+# DYNAMIC_INPUT = [
+#     [[1, 3, 640, 640]],
+#     [[2, 3, 640, 640]],
+#     [[3, 3, 640, 640]],
+#     [[4, 3, 640, 640]],
+# ]
 def parse_arg():
     if len(sys.argv) < 3:
         print("Usage: python3 {} onnx_model_path [platform] [dtype(optional)] [output_rknn_path(optional)]".format(sys.argv[0]));
@@ -46,14 +52,17 @@ if __name__ == '__main__':
 
     # Pre-process config
     print('--> Config model')
+    # rknn.config(mean_values=[[0, 0, 0]], std_values=[
+    #                 [255, 255, 255]], target_platform=platform, dynamic_input=DYNAMIC_INPUT)
     rknn.config(mean_values=[[0, 0, 0]], std_values=[
-                    [255, 255, 255]], target_platform=platform)
+                        [255, 255, 255]], target_platform=platform)
     print('done')
 
     # Load model with truncated outputs (YOLO26 specific)
     print('--> Loading model')
-    print('    Truncating outputs to:', YOLO26_OUTPUTS)
-    ret = rknn.load_onnx(model=model_path, outputs=YOLO26_OUTPUTS)
+    # print('    Truncating outputs to:', YOLO26_OUTPUTS)
+    ret = rknn.load_onnx(model=model_path, outputs=YOLO26_OUTPUTS) # 截断为2个输出
+    # ret = rknn.load_onnx(model=model_path) # 原始输出
     if ret != 0:
         print('Load model failed!')
         exit(ret)

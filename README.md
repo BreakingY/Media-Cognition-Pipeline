@@ -1,6 +1,6 @@
 # Media-Cognition-Pipeline
 实时流媒体及深度学习推理加速通用处理框架，支持H264、H265、AAC、MP4、FLV、TS、RTSP、RTMP、SRT、YOLO。
-* 音视频解封装(MP4、FLV、TS、RTSP、RTMP、SRT(TODO))、重采样、编解码(H264、H265、AAC；英伟达NVIDIA、晟腾Ascend、瑞芯微Rockchip)、封装(MP4、FLV、TS、RTMP、SRT)，视觉感知(YOLO目标检测 + ByteTrack多目标跟踪；英伟达NVIDIA、晟腾Ascend、海光Hygon、瑞芯微Rockchip)pipeline, 采用模块化、节点化和接口化管理。
+* 音视频解封装(MP4、FLV、TS、RTSP、RTMP、SRT(TODO))、重采样、编解码(H264、H265、AAC；英伟达NVIDIA、昇腾Ascend、瑞芯微Rockchip)、封装(MP4、FLV、TS、RTMP、SRT)，视觉感知(YOLO目标检测 + ByteTrack多目标跟踪；英伟达NVIDIA、昇腾Ascend、海光Hygon、瑞芯微Rockchip)pipeline, 采用模块化、节点化和接口化管理。
 
 # 解封装
 * mp4
@@ -32,11 +32,11 @@
     * 此时代码可以在任何Linux/Windows环境下运行,只需要安装ffmpeg即可
   * 昇腾DVPP V2版本编解码(DVPPDecoder.cpp、H264DVPPEncoder.cpp、DVPP_utils)
     * `cmake -DDVPP_MPI=ON ..`(先执行`source /usr/local/Ascend/ascend-toolkit/set_env.sh`)
-    * 默认使用第0号NPU(MiedaWrapper.h-->device_id_)
+    * 默认使用第0号NPU(MediaWrapper.h-->device_id_)
     * 考虑是实时性，不支持解码B帧，如果要支持B帧，请修改`DVPPDecoder.cpp-->HardVideoDecoder::Init`，把`chn_attr_.video_attr.ref_frame_num`增大即可
   * NVIDIA x86编解码(NVIDIADecoder.cpp、H264NVIDIAEncoder.cpp、Nvcodec_utils)
     * `cmake -DNVIDIA_SDK_X86=ON ..`(先导入环境变量`export PATH=$PATH:/usr/local/cuda/bin`和`export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/cuda/lib64`)
-    * 使用NVIDIA x86原生SDK(https://developer.nvidia.com/video_codec_sdk/downloads/v11), 项目使用Video_Codec_SDK_11.0.10版本，测试驱动版本为550.163.01, Nvcodec_utils目录里的文件都是从Video_Codec_SDK_11.0.10中提取的，因为Video_Codec_SDK_11.0.10中文件很多，实际使用过程中并不是所有的都需要，Nvcodec_utils里面只提取出来本项目使用的文件，并进行分类。使用前需要设置编码方式(不是所有的显卡都支持硬编码,默认使用软编码, MiedaWrapper.h-->use_nv_enc_flag_)，默认使用第0号GPU(MiedaWrapper.h-->device_id_), 需要安装cuda(版本无要求)
+    * 使用NVIDIA x86原生SDK(https://developer.nvidia.com/video_codec_sdk/downloads/v11), 项目使用Video_Codec_SDK_11.0.10版本，测试驱动版本为550.163.01, Nvcodec_utils目录里的文件都是从Video_Codec_SDK_11.0.10中提取的，因为Video_Codec_SDK_11.0.10中文件很多，实际使用过程中并不是所有的都需要，Nvcodec_utils里面只提取出来本项目使用的文件，并进行分类。使用前需要设置编码方式(不是所有的显卡都支持硬编码,默认使用软编码, MediaWrapper.h-->use_nv_enc_flag_)，默认使用第0号GPU(MediaWrapper.h-->device_id_), 需要安装cuda(版本无要求)
   * NVIDIA arm(Jetson)编解码(JetsonDecoder.cpp、H264JetsonEncoder.cpp、Jetson_utils)
     * include和common(来自/usr/src/jetson_multimedia_api/)两个文件夹在windows上打开有问题，所以以压缩包的形式传上来的，需要在linux下解压。
     * `cd HardCodec/Jetson_utils`
@@ -95,9 +95,11 @@
   * 把`https://github.com/airockchip/librga`里面的`include`和`libs`拷贝到`third_party/rockchip/librga`里面
   * `export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:{PATH}/third_party/rockchip/librga/libs/Linux/gcc-aarch64`
   * `-DDETECTION_ROCKCHIP=ON`
-  * `pip3 install rknn-toolkit2` && `cd script` && `python3 rknn_convert.py yolo26s.onnx rk3588`
+  * 固定batch: `yolo export model=yolo26s.pt format=onnx imgsz=640 batch=<1/2/3/4>` && `pip3 install rknn-toolkit2` && `cd script` && `python3 rknn_convert.py yolo26s.onnx rk3588`
+  * 输出有两个版本(1个yolo原始输出；2个截断的输出-默认)，通过TWO_OUTPUTS控制，1个yolo原始输出的时候时延也比2个截断的输出的时延高，动态batch存在问题，无法支持
 * YOLO26: 动态batch, 80个类别
-* 导出onnx: pip install ultralytics && yolo export model=yolo26s.pt format=onnx imgsz=640 dynamic=True simplify=True
+* ultralytics版本要求>=8.4.10
+* 导出onnx: `pip install ultralytics` && `yolo export model=yolo26s.pt format=onnx imgsz=640 dynamic=True simplify=True`
   * 注意：YOLO26为端到端(NMS-free)模型，导出输出固定为`[N,300,6]`(x1,y1,x2,y2,score,class)，图内已完成NMS，`nms`参数无效。本项目后处理已按该格式实现；若换回YOLO11等输出`[N,4+nc,8400]`(需本地NMS)的模型，把各平台`YoloDetection*Node.cpp`中的`YOLO_E2E_OUTPUT`开关由1改为0即可。
 
 # 框架搭建
@@ -162,7 +164,7 @@
 * 实时流媒体加速处理库(输入：文件/RTSP/RTMP/SRT;输出：文件/RTMP/SRT)
 * 流媒体处理库：为Python提供高性能的视频处理功能，包括音视频采集、编解码加速、帧数据交互以及实时流媒体处理。
 * 典型应用场景：C++负责视频采集(文件，实时流)、编解码加速、输出(文件，实时流)；Python负责目标检测、人脸识别、行为分析等模型算法。
-* `-DMCP_PYBIND=ON`此时仅作为媒体库供python使用，无法开启`ETECTION_NVIDIA/ETECTION_ASCEND/ETECTION_HYGON/ETECTION_ROCKCHIP`
+* `-DMCP_PYBIND=ON`此时仅作为媒体库供python使用，无法开启`DETECTION_NVIDIA/DETECTION_ASCEND/DETECTION_HYGON/DETECTION_ROCKCHIP`
 * 如果要指定特定python版本，请参考下面命令,例如编译python3.12和python3.7
   * `-DPYTHON_LIBRARY=/usr/local/lib/libpython3.12.so -DPYTHON_INCLUDE_DIR=/usr/local/include/python3.12 -DPYTHON_EXECUTABLE=/usr/local/bin/python3.12`
   * `-DPYTHON_LIBRARY=/usr/local/lib/libpython3.7m.so -DPYTHON_INCLUDE_DIR=/usr/local/include/python3.7m -DPYTHON_EXECUTABLE=/usr/local/bin/python3.7`

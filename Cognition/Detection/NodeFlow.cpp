@@ -1,4 +1,5 @@
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
+#include "McpDetectionConfig.h"
+#ifdef MCP_DETECTION
 #include "NodeFlow.h"
 
 std::unique_ptr<YoloDetectionNode> detect = nullptr;
@@ -20,7 +21,7 @@ void DetectModelInit(std::string eng_path, int device_id){
         relayer1 = std::make_shared<RelayNode>();
         distributor = std::make_shared<DistributorNode>();
         detect->SetDataNode(collector, relayer1, nullptr);
-    };
+    }
 }
 void* AddStream(InferDataListner* listener, int width, int height, int fps){
     QueueContext* context = CreateContext(listener, width, height);
@@ -59,4 +60,4 @@ void StreamPushData(void* device_image_ptr, int64_t timestamp/*ms*/, void* conte
     QueueContext* ctx = (QueueContext*)context;
     collector->Push(device_image_ptr, timestamp, ctx);
 }
-#endif // DETECTION_NVIDIA DETECTION_ASCEND DETECTION_HYGON DETECTION_ROCKCHIP
+#endif // MCP_DETECTION
