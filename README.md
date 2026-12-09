@@ -140,6 +140,14 @@
 
 # 编译
 * `git clone --recursive https://github.com/BreakingY/Media-Cognition-Pipeline.git`
+* 注意：rtmpdump官方仓库(git.ffmpeg.org)存在损坏的全零ref，`clone --recursive`可能报`upload-pack: not our ref 0000...`失败，此时其余子模块正常，仅需手工补拉rtmpdump:
+  ```
+  cd src/third_party
+  git init rtmpdump && cd rtmpdump
+  git remote add origin https://git.ffmpeg.org/rtmpdump.git
+  git fetch origin master tags/v2.6
+  git checkout 138fdb258d9fc26f1843fd1b891180416c9dc575
+  ```
 * 注意：源码位于`src`目录，构建需先进入`src`再创建build目录(`cd src`)，下文`cmake ..`等命令均在`src/build`下执行
 1. Linux
    * `cd src`
