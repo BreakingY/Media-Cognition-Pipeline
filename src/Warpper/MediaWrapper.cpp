@@ -209,10 +209,10 @@ static void DetectDraw(cv::Mat& img, DetectionInfo& info) {
         }
         cv::rectangle(img, det.box, cv::Scalar(0, 255, 0), 2);
         int baseline = 0;
-        cv::Size textSize = cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX, 0.5, 1, &baseline);
+        cv::Size textSize = cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX, 0.8, 2, &baseline);
         cv::Point text(det.box.x, std::max(0.0f, det.box.y - 5));
 
-        cv::putText(img, label, text, cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 255), 1);
+        cv::putText(img, label, text, cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 255), 2);
     }
 }
 void MediaWrapper::OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timestamp){

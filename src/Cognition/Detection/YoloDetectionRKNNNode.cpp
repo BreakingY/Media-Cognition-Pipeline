@@ -60,6 +60,10 @@ YoloDetectionNode::YoloDetectionNode(std::string eng_path, int device_id){
         MY_ASSERT(0);
     }
     delete []model_stream;
+    // ret = rknn_set_core_mask(ctx_, RKNN_NPU_CORE_0_1_2); // only RK3576/RK3588
+    // if (ret != RKNN_SUCC) {
+    //     log_error("rknn_set_core_mask failed: {}, use default NPU core", ret);
+    // }
 
     rknn_input_output_num io_num;
     ret = rknn_query(ctx_, RKNN_QUERY_IN_OUT_NUM, &io_num, sizeof(io_num));
