@@ -78,7 +78,7 @@
 * Ascend CANN
   * `-DDETECTION_ASCEND=ON`
   * CANN 8.2.RC1
-  * `atc --model=yolo26s.onnx --framework=5 --input_shape=images:-1,3,640,640 --dynamic_batch_size="1,2,3,4" --insert_op_conf=Test/insert_op.cfg --output=yolo26s --soc_version=Ascend310P3  --precision_mode_v2=mixed_float16`
+  * `atc --model=yolo26s.onnx --framework=5 --input_shape=images:-1,3,640,640 --dynamic_batch_size="1,2,3,4" --insert_op_conf=script/insert_op.cfg --output=yolo26s --soc_version=Ascend310P3  --precision_mode_v2=mixed_float16`
 * Hygon MIGraphX
   * `-DDETECTION_HYGON=ON`
   * `source /etc/profile.d/dtk.sh`
@@ -140,12 +140,15 @@
 
 # 编译
 * `git clone --recursive https://github.com/BreakingY/Media-Cognition-Pipeline.git`
+* 注意：源码位于`src`目录，构建需先进入`src`再创建build目录(`cd src`)，下文`cmake ..`等命令均在`src/build`下执行
 1. Linux
+   * `cd src`
    * `mkdir build`
    * `cd build`
    * `cmake -DFFMPEG_SOFT=ON ..`
    * `make -j`
 2. Windows(MinGW + cmake)
+   * `cd src`
    * `mkdir build`
    * `cd build`
    * `cmake -G "MinGW Makefiles" -DFFMPEG_SOFT=ON ..`
