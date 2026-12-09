@@ -180,8 +180,8 @@
 * 典型应用场景：C++负责视频采集(文件，实时流)、编解码加速、输出(文件，实时流)；Python负责目标检测、人脸识别、行为分析等模型算法。
 * `-DMCP_PYBIND=ON`此时仅作为媒体库供python使用，无法开启`DETECTION_NVIDIA/DETECTION_ASCEND/DETECTION_HYGON/DETECTION_ROCKCHIP`
 * 如果要指定特定python版本，请参考下面命令,例如编译python3.12和python3.7
-  * `-DPYTHON_LIBRARY=/usr/local/lib/libpython3.12.so -DPYTHON_INCLUDE_DIR=/usr/local/include/python3.12 -DPYTHON_EXECUTABLE=/usr/local/bin/python3.12`
-  * `-DPYTHON_LIBRARY=/usr/local/lib/libpython3.7m.so -DPYTHON_INCLUDE_DIR=/usr/local/include/python3.7m -DPYTHON_EXECUTABLE=/usr/local/bin/python3.7`
+  * `-DPython3_LIBRARY=/usr/local/lib/libpython3.12.so -DPython3_INCLUDE_DIR=/usr/local/include/python3.12 -DPython3_EXECUTABLE=/usr/local/bin/python3.12`
+  * `-DPython3_LIBRARY=/usr/local/lib/libpython3.7m.so -DPython3_INCLUDE_DIR=/usr/local/include/python3.7m -DPython3_EXECUTABLE=/usr/local/bin/python3.7`
 * 编译：
   1. 源码编译python`./configure --enable-shared`必须添加--enable-shared参数，否则无法编译
   2. cd build
