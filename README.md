@@ -140,15 +140,17 @@
 
 # 编译
 * `git clone --recursive https://github.com/BreakingY/Media-Cognition-Pipeline.git`
-* 注意：rtmpdump官方仓库(git.ffmpeg.org)存在损坏的全零ref，`clone --recursive`可能报`upload-pack: not our ref 0000...`失败；abort会连带中断其余子模块的检出(表现为`src/third_party/spdlog`等目录为空)，需手工补拉rtmpdump后再补齐子模块:
+* 注意：rtmpdump官方仓库(git.ffmpeg.org)存在损坏的全零ref，`git clone --recursive`可能报`upload-pack: not our ref 0000...`而中止，并连带中断其余子模块的检出(表现为`src/third_party/`下目录为空或只剩`.git`、编译时报`spdlog/spdlog.h`等找不到)。遇此后在仓库根目录按下面顺序完整恢复:
   ```
+  git submodule deinit -f --all              # 清理中断残留的半初始化状态
   cd src/third_party
-  git init rtmpdump && cd rtmpdump
+  git init rtmpdump && cd rtmpdump           # 按名拉取rtmpdump，绕开损坏ref(不能整仓clone)
   git remote add origin https://git.ffmpeg.org/rtmpdump.git
   git fetch origin master tags/v2.6
   git checkout 138fdb258d9fc26f1843fd1b891180416c9dc575
   cd ../../..
-  git submodule update --init --recursive   # 补齐被中断的其余子模块
+  git submodule update --init --recursive --force  # 补齐其余7个子模块并强制铺开工作区
+  git submodule status                       # 8行全部以空格开头即恢复完成
   ```
 * 注意：源码位于`src`目录，构建需先进入`src`再创建build目录(`cd src`)，下文`cmake ..`等命令均在`src/build`下执行
 1. Linux
