@@ -72,15 +72,15 @@
 # 视觉感知(YOLO + ByteTrack)
 * NVIDIA TensorRT
   * 先导入环境变量`export PATH=$PATH:/usr/local/cuda/bin`和`export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/cuda/lib64`
-  * `-DDETECTION_NVIDIA=ON`
+  * `-D<NVIDIA_SDK_X86/NVIDIA_SDK_ARM>=ON -DDETECTION_NVIDIA=ON`
   * TensorRT-10.4.0.26
   * `trtexec --onnx=yolo26s.onnx --minShapes=images:1x3x640x640 --optShapes=images:4x3x640x640 --maxShapes=images:4x3x640x640 --saveEngine=yolo26s.engine --fp16`
 * Ascend CANN
-  * `-DDETECTION_ASCEND=ON`
+  * `-DDVPP_MPI=ON -DDETECTION_ASCEND=ON`
   * CANN 8.2.RC1
   * `atc --model=yolo26s.onnx --framework=5 --input_shape=images:-1,3,640,640 --dynamic_batch_size="1,2,3,4" --insert_op_conf=script/insert_op.cfg --output=yolo26s --soc_version=Ascend310P3  --precision_mode_v2=mixed_float16`
 * Hygon MIGraphX
-  * `-DDETECTION_HYGON=ON`
+  * `-DFFMPEG_SOFT=ON -DDETECTION_HYGON=ON`
   * `source /etc/profile.d/dtk.sh`
   * `source /etc/profile.d/migraphx.sh`
   * `source /opt/dtk/cuda/env.sh`
@@ -94,7 +94,7 @@
   * `export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:{PATH}/third_party/rockchip/rknn/runtime/Linux/librknn_api/aarch64`
   * 把`https://github.com/airockchip/librga`里面的`include`和`libs`拷贝到`third_party/rockchip/librga`里面
   * `export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:{PATH}/third_party/rockchip/librga/libs/Linux/gcc-aarch64`
-  * `-DDETECTION_ROCKCHIP=ON`
+  * `-DMPP=ON -DDETECTION_ROCKCHIP=ON`
   * 固定batch: `yolo export model=yolo26s.pt format=onnx imgsz=640 batch=<1/3/4>` && `pip3 install rknn-toolkit2` && `cd script` && `python3 rknn_convert.py yolo26s.onnx rk3588`
   * batch size为2的时候目标框会出现缩框的现象：rknn-toolkit2 2.5.0/runtime对batch=2的boxes输出张量第二个样本的x2/y2行填充错误（b3/b4同偏移解析均正常，官方demo只解析b=0故测不出），属工具链缺陷，batch=2暂不支持；排查证据与说明见`docs/BDBG_log.txt`
   * 输出有两个版本(1个yolo原始输出；2个截断的输出-默认)，通过TWO_OUTPUTS控制，1个yolo原始输出的时候时延也比2个截断的输出的时延高，动态batch存在问题，无法支持
