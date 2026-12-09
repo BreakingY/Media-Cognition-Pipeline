@@ -1,0 +1,449 @@
+/*
+ * batch=2 异常原因备注(2026-12-09 排查结论):
+ *
+ * 现象: yolo26s_b2.rknn 在本工程跑批(batch=2)时, 大部分帧的目标框"右下角塌向目标中部"(缩框),
+ *      偶尔正常(仅 fresh=1/1、只解析 b=0 的轮次正常)。
+ *
+ * 关键证据(见下方 b2 段日志):
+ *   [BDBG] b=0 count=3 raw=(56.6,45.1,276.0,356.8) ...   <- 正常, 与 b1 模型同帧输出一致
+ *   [BDBG] b=1 count=3 raw=(56.6,45.1,144.0,228.0) ...   <- x1/y1 逐帧正确变化,
+ *                                                            x2/y2 却是钉死的垃圾值(144/228/464/496...)
+ *   b3/b4 段所有 b=0~b=3 的 raw 全部正常。
+ *
+ * 结论: 解析偏移 b*4*8400 与 [b,4,8400] 布局假设已被 b3/b4 日志证明正确, 应用代码无问题;
+ *      是 rknn runtime(rknn-toolkit2 2.5.0 构建的模型) 对 batch=2 的 boxes 输出张量
+ *      做 want_float 转换时, 第二个样本的第3/4行(x2/y2)未被正确填充,
+ *      属于 batch=2 + [2,4,8400] FP16 输出组合下的工具链/runtime 缺陷。
+ *      (官方 rknn_model_zoo yolo26 demo 只解析 b=0, 因此测不出此问题。)
+ *
+ * 处置: 暂不使用 batch=2 模型; 提吞吐改用 batch=1 模型 + rknn_dup_context 多 NPU 核并行。
+ *
+ * 附: 产生本日志的调试代码(已验证后从 YoloDetectionRKNNNode.cpp 移除):
+ *   1、 DetectThreadLoop, Inference 之前:
+ *      log_debug("[BDBG] round fresh={}/{} batch={}", (int)res_pre.size(), (int)packets.size(), batch_size_);
+ *   2、 PostprocessDetections(TWO_OUTPUTS) 第k个候选框坐标算完处, 只打最高分框:
+ *      if (k == 0) {
+ *          log_debug("[BDBG] b={} count={} raw=({:.1f},{:.1f},{:.1f},{:.1f}) score={:.3f} cls={} final=({:.1f},{:.1f},{:.1f},{:.1f})",
+ *                    batch_id, count, x1, y1, x2, y2, max_score, cls_id, left, top, ww, hh);
+ *      }
+ */
+
+root@MEC-MB101:/data/sunkx/Media-Cognition-Pipeline/build$ ./MediaCodec ../Test/test2.mp4 out_b1.flv /data/sunkx/model/yolo26s_b1.rknn | grep BDBG
+[2026-12-09 09:56:21.564] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:21.699] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(54.9,45.8,274.5,356.5) score=0.964 cls=0 final=(164.6,137.2,658.9,932.2)
+[2026-12-09 09:56:21.706] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:21.798] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(55.5,44.9,275.0,356.5) score=0.965 cls=0 final=(166.5,134.6,658.5,934.9)
+[2026-12-09 09:56:21.804] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:21.897] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(56.6,45.1,276.0,356.8) score=0.965 cls=0 final=(169.7,135.4,658.3,934.9)
+[2026-12-09 09:56:21.904] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:21.996] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(57.1,44.0,276.2,356.8) score=0.964 cls=0 final=(171.4,132.0,657.4,938.2)
+[2026-12-09 09:56:22.003] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:22.095] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(57.1,43.5,276.5,356.5) score=0.963 cls=0 final=(171.2,130.5,658.3,939.0)
+[2026-12-09 09:56:22.102] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:22.195] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(58.1,43.5,277.0,356.8) score=0.965 cls=0 final=(174.2,130.5,656.8,939.8)
+[2026-12-09 09:56:22.202] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:22.310] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(59.7,43.6,277.5,356.8) score=0.964 cls=0 final=(179.1,130.9,653.4,939.4)
+[2026-12-09 09:56:22.317] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:22.409] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(59.9,42.8,277.5,356.8) score=0.963 cls=0 final=(179.6,128.2,652.9,942.0)
+[2026-12-09 09:56:22.416] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:22.509] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(59.2,42.5,277.5,357.0) score=0.963 cls=0 final=(177.8,127.5,654.8,943.5)
+[2026-12-09 09:56:22.515] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:22.608] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(61.6,44.5,280.0,357.5) score=0.966 cls=0 final=(184.7,133.5,655.3,939.0)
+[2026-12-09 09:56:22.615] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:22.707] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(345.8,46.8,579.5,357.2) score=0.964 cls=0 final=(1037.2,140.2,701.2,931.5)
+[2026-12-09 09:56:22.714] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:22.806] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(364.8,47.9,580.5,357.0) score=0.965 cls=0 final=(1094.2,143.6,647.2,927.4)
+[2026-12-09 09:56:22.813] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:22.906] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(374.8,48.0,579.5,357.5) score=0.960 cls=0 final=(1124.2,144.0,614.2,928.5)
+[2026-12-09 09:56:22.913] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.005] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(63.6,45.5,280.5,357.0) score=0.967 cls=0 final=(190.7,136.5,650.8,934.5)
+[2026-12-09 09:56:23.012] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.104] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(61.6,49.2,279.2,357.0) score=0.966 cls=0 final=(184.9,147.8,652.9,923.2)
+[2026-12-09 09:56:23.111] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.203] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(58.9,51.5,282.0,357.0) score=0.965 cls=0 final=(176.8,154.5,669.2,916.5)
+[2026-12-09 09:56:23.210] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.302] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(60.8,55.6,283.5,357.0) score=0.962 cls=0 final=(182.2,166.9,668.2,904.1)
+[2026-12-09 09:56:23.308] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.401] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(58.2,57.4,282.8,357.0) score=0.964 cls=0 final=(174.6,172.1,673.7,898.9)
+[2026-12-09 09:56:23.407] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.500] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(56.7,57.4,282.0,357.0) score=0.964 cls=0 final=(170.1,172.1,675.9,898.9)
+[2026-12-09 09:56:23.506] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.598] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(57.1,57.4,281.2,357.2) score=0.963 cls=0 final=(171.2,172.1,672.6,899.6)
+[2026-12-09 09:56:23.607] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.714] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(57.7,54.0,280.0,357.0) score=0.966 cls=0 final=(173.1,162.0,666.9,909.0)
+[2026-12-09 09:56:23.721] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.813] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(59.8,52.6,282.5,357.2) score=0.967 cls=0 final=(179.4,157.9,668.1,913.9)
+[2026-12-09 09:56:23.819] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:23.912] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(65.5,52.1,283.2,357.0) score=0.961 cls=0 final=(196.5,156.4,653.2,914.6)
+[2026-12-09 09:56:23.919] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.011] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(69.3,52.4,282.8,357.0) score=0.964 cls=0 final=(207.9,157.1,640.3,913.9)
+[2026-12-09 09:56:24.017] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.110] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(67.4,53.6,282.0,357.0) score=0.964 cls=0 final=(202.3,160.9,643.7,910.1)
+[2026-12-09 09:56:24.116] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.209] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(67.2,54.0,281.5,357.2) score=0.964 cls=0 final=(201.8,162.0,642.8,909.8)
+[2026-12-09 09:56:24.215] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.308] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(61.0,54.6,280.0,357.2) score=0.957 cls=0 final=(183.0,163.9,657.0,907.9)
+[2026-12-09 09:56:24.314] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.407] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(391.2,54.8,571.0,357.5) score=0.961 cls=0 final=(1173.8,164.2,539.2,908.2)
+[2026-12-09 09:56:24.413] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.505] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(388.8,52.2,570.0,357.2) score=0.965 cls=0 final=(1166.2,156.8,543.8,915.0)
+[2026-12-09 09:56:24.512] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.606] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(389.0,54.2,571.0,357.5) score=0.957 cls=0 final=(1167.0,162.8,546.0,909.8)
+[2026-12-09 09:56:24.612] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.708] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(391.2,56.5,573.0,357.5) score=0.958 cls=0 final=(1173.8,169.5,545.2,903.0)
+[2026-12-09 09:56:24.714] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.811] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(391.2,57.4,573.5,357.5) score=0.959 cls=0 final=(1173.8,172.1,546.8,900.4)
+[2026-12-09 09:56:24.818] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:24.914] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(390.0,58.9,574.0,357.5) score=0.959 cls=0 final=(1170.0,176.6,552.0,895.9)
+[2026-12-09 09:56:24.920] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.017] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.0,57.4,573.0,357.5) score=0.960 cls=0 final=(1158.0,172.1,561.0,900.4)
+[2026-12-09 09:56:25.023] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.119] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(388.0,53.8,577.5,357.5) score=0.958 cls=0 final=(1164.0,161.2,568.5,911.2)
+[2026-12-09 09:56:25.128] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.223] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(389.0,51.6,581.5,357.5) score=0.958 cls=0 final=(1167.0,154.9,577.5,917.6)
+[2026-12-09 09:56:25.230] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.325] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.5,49.6,582.0,357.5) score=0.955 cls=0 final=(1159.5,148.9,586.5,923.6)
+[2026-12-09 09:56:25.332] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.429] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.2,49.1,581.5,357.5) score=0.954 cls=0 final=(1158.8,147.4,585.8,925.1)
+[2026-12-09 09:56:25.435] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.531] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.0,48.6,581.0,357.2) score=0.955 cls=0 final=(1158.0,145.9,585.0,925.9)
+[2026-12-09 09:56:25.538] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.633] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(384.5,49.6,576.5,357.5) score=0.958 cls=0 final=(1153.5,148.9,576.0,923.6)
+[2026-12-09 09:56:25.640] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.736] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(382.0,51.4,573.0,357.5) score=0.956 cls=0 final=(1146.0,154.1,573.0,918.4)
+[2026-12-09 09:56:25.743] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.839] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(380.2,53.2,571.5,357.2) score=0.954 cls=0 final=(1140.8,159.8,573.8,912.0)
+[2026-12-09 09:56:25.846] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:25.941] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(377.2,54.0,569.5,357.5) score=0.961 cls=0 final=(1131.8,162.0,576.8,910.5)
+[2026-12-09 09:56:25.948] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:26.045] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(373.2,52.2,563.5,357.5) score=0.960 cls=0 final=(1119.8,156.8,570.8,915.8)
+[2026-12-09 09:56:26.051] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:26.147] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(369.2,51.1,560.5,357.5) score=0.955 cls=0 final=(1107.8,153.4,573.8,919.1)
+[2026-12-09 09:56:26.153] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:26.249] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(54.1,57.2,250.0,355.8) score=0.959 cls=0 final=(162.4,171.8,587.6,895.5)
+[2026-12-09 09:56:26.258] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:26.371] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(359.5,47.9,546.0,357.5) score=0.958 cls=0 final=(1078.5,143.6,559.5,928.9)
+[2026-12-09 09:56:26.377] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:26.473] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(361.0,52.2,544.5,357.5) score=0.954 cls=0 final=(1083.0,156.8,550.5,915.8)
+[2026-12-09 09:56:26.480] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:26.576] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(361.5,52.4,545.0,357.5) score=0.956 cls=0 final=(1084.5,157.1,550.5,915.4)
+[2026-12-09 09:56:26.582] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:26.679] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(364.0,52.5,545.5,357.2) score=0.955 cls=0 final=(1092.0,157.5,544.5,914.2)
+[2026-12-09 09:56:26.686] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:26.782] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(58.8,63.9,255.4,356.5) score=0.955 cls=0 final=(176.2,191.6,589.9,877.9)
+[2026-12-09 09:56:26.788] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:26.884] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(367.5,53.4,545.5,357.5) score=0.960 cls=0 final=(1102.5,160.1,534.0,912.4)
+[2026-12-09 09:56:26.891] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.002] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(369.2,52.4,545.5,357.2) score=0.962 cls=0 final=(1107.8,157.1,528.8,914.6)
+[2026-12-09 09:56:27.008] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.104] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(369.5,53.9,545.5,357.5) score=0.962 cls=0 final=(1108.5,161.6,528.0,910.9)
+[2026-12-09 09:56:27.111] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.206] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(368.2,56.8,544.5,357.2) score=0.964 cls=0 final=(1104.8,170.2,528.8,901.5)
+[2026-12-09 09:56:27.213] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.309] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(368.2,57.9,545.0,357.5) score=0.964 cls=0 final=(1104.8,173.6,530.2,898.9)
+[2026-12-09 09:56:27.316] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.412] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(367.5,57.9,544.5,357.5) score=0.964 cls=0 final=(1102.5,173.6,531.0,898.9)
+[2026-12-09 09:56:27.419] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.515] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(70.6,58.9,253.5,356.5) score=0.964 cls=0 final=(211.9,176.6,548.6,892.9)
+[2026-12-09 09:56:27.521] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.617] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(366.5,52.8,547.5,357.0) score=0.959 cls=0 final=(1099.5,158.2,543.0,912.8)
+[2026-12-09 09:56:27.624] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.720] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(366.2,51.1,547.0,357.0) score=0.961 cls=0 final=(1098.8,153.4,542.2,917.6)
+[2026-12-09 09:56:27.726] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.822] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(362.5,47.1,545.0,357.0) score=0.958 cls=0 final=(1087.5,141.4,547.5,929.6)
+[2026-12-09 09:56:27.828] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:27.924] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(363.5,46.0,545.0,357.0) score=0.958 cls=0 final=(1090.5,138.0,544.5,933.0)
+[2026-12-09 09:56:27.932] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:28.028] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(364.8,45.8,545.5,357.0) score=0.958 cls=0 final=(1094.2,137.2,542.2,933.8)
+[2026-12-09 09:56:28.034] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:28.131] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(368.2,45.6,547.5,357.0) score=0.959 cls=0 final=(1104.8,136.9,537.8,934.1)
+[2026-12-09 09:56:28.137] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:28.234] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(75.6,59.0,277.8,356.8) score=0.962 cls=0 final=(226.7,177.0,606.6,893.2)
+[2026-12-09 09:56:28.240] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:28.336] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(78.3,59.6,285.2,356.5) score=0.962 cls=0 final=(234.9,178.9,620.8,890.6)
+[2026-12-09 09:56:28.343] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:28.438] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(388.0,47.1,567.5,357.5) score=0.963 cls=0 final=(1164.0,141.4,538.5,931.1)
+[2026-12-09 09:56:28.445] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:28.540] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(392.5,45.8,574.0,357.2) score=0.962 cls=0 final=(1177.5,137.2,544.5,934.5)
+[2026-12-09 09:56:28.547] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:28.642] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(393.0,44.5,576.0,357.0) score=0.960 cls=0 final=(1179.0,133.5,549.0,937.5)
+[2026-12-09 09:56:28.649] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:28.745] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(394.0,43.8,577.5,357.2) score=0.959 cls=0 final=(1182.0,131.2,550.5,940.5)
+[2026-12-09 09:56:28.752] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=1
+[2026-12-09 09:56:28.847] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=5 raw=(401.2,46.9,585.0,357.0) score=0.958 cls=0 final=(1203.8,140.6,551.2,930.4)
+root@MEC-MB101:/data/sunkx/Media-Cognition-Pipeline/build$ ./MediaCodec ../Test/test2.mp4 out_b2.flv /data/sunkx/model/yolo26s_b2.rknn | grep BDBG
+[2026-12-09 09:56:37.017] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=2
+[2026-12-09 09:56:37.262] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(54.9,45.8,274.5,356.5) score=0.964 cls=0 final=(164.6,137.2,658.9,932.2)
+[2026-12-09 09:56:37.275] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:37.471] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(55.5,44.9,275.0,356.5) score=0.965 cls=0 final=(166.5,134.6,658.5,934.9)
+[2026-12-09 09:56:37.473] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(56.6,45.1,144.0,228.0) score=0.965 cls=0 final=(169.7,135.4,262.3,548.6)
+[2026-12-09 09:56:37.486] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:37.683] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(57.1,44.0,276.2,356.8) score=0.964 cls=0 final=(171.4,132.0,657.4,938.2)
+[2026-12-09 09:56:37.685] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(57.1,43.5,144.0,228.0) score=0.963 cls=0 final=(171.2,130.5,260.8,553.5)
+[2026-12-09 09:56:37.699] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:37.897] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(58.1,43.5,277.0,356.8) score=0.965 cls=0 final=(174.2,130.5,656.8,939.8)
+[2026-12-09 09:56:37.899] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(59.7,43.6,144.0,228.0) score=0.964 cls=0 final=(179.1,130.9,252.9,553.1)
+[2026-12-09 09:56:37.912] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:38.109] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(59.9,42.8,277.5,356.8) score=0.963 cls=0 final=(179.6,128.2,652.9,942.0)
+[2026-12-09 09:56:38.111] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(61.6,44.5,144.0,228.0) score=0.966 cls=0 final=(184.7,133.5,247.3,550.5)
+[2026-12-09 09:56:38.125] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:38.323] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(364.8,47.9,580.5,357.0) score=0.965 cls=0 final=(1094.2,143.6,647.2,927.4)
+[2026-12-09 09:56:38.325] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(374.8,48.0,496.0,228.0) score=0.960 cls=0 final=(1124.2,144.0,363.8,540.0)
+[2026-12-09 09:56:38.341] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:38.537] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(62.3,47.5,279.0,357.2) score=0.969 cls=0 final=(186.9,142.5,650.1,929.2)
+[2026-12-09 09:56:38.539] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(393.0,49.2,496.0,228.0) score=0.958 cls=0 final=(1179.0,147.8,309.0,536.2)
+[2026-12-09 09:56:38.553] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:38.750] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(58.2,52.8,283.2,357.0) score=0.963 cls=0 final=(174.8,158.2,675.0,912.8)
+[2026-12-09 09:56:38.753] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(61.3,53.9,176.0,228.0) score=0.963 cls=0 final=(183.9,161.6,344.1,522.4)
+[2026-12-09 09:56:38.766] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:38.962] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(58.2,57.4,282.8,357.0) score=0.964 cls=0 final=(174.6,172.1,673.7,898.9)
+[2026-12-09 09:56:38.964] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(56.7,57.4,176.0,228.0) score=0.964 cls=0 final=(170.1,172.1,357.9,511.9)
+[2026-12-09 09:56:38.979] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:39.174] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(58.6,55.6,279.0,357.5) score=0.967 cls=0 final=(175.7,166.9,661.3,905.6)
+[2026-12-09 09:56:39.176] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(57.9,54.6,144.0,228.0) score=0.965 cls=0 final=(173.6,163.9,258.4,520.1)
+[2026-12-09 09:56:39.189] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:39.384] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(65.5,52.1,283.2,357.0) score=0.961 cls=0 final=(196.5,156.4,653.2,914.6)
+[2026-12-09 09:56:39.387] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(68.6,52.2,176.0,228.0) score=0.962 cls=0 final=(205.9,156.8,322.1,527.2)
+[2026-12-09 09:56:39.399] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:39.596] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(67.4,53.6,282.0,357.0) score=0.964 cls=0 final=(202.3,160.9,643.7,910.1)
+[2026-12-09 09:56:39.598] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=2 raw=(67.2,54.0,176.0,228.0) score=0.964 cls=0 final=(201.8,162.0,326.2,522.0)
+[2026-12-09 09:56:39.611] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:39.808] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(61.0,54.6,280.0,357.2) score=0.957 cls=0 final=(183.0,163.9,657.0,907.9)
+[2026-12-09 09:56:39.810] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(61.6,54.4,144.0,228.0) score=0.957 cls=0 final=(184.7,163.1,247.3,520.9)
+[2026-12-09 09:56:39.823] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:40.021] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(388.8,52.2,570.0,357.2) score=0.965 cls=0 final=(1166.2,156.8,543.8,915.0)
+[2026-12-09 09:56:40.023] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(52.5,53.0,144.0,228.0) score=0.961 cls=0 final=(157.5,159.0,274.5,525.0)
+[2026-12-09 09:56:40.036] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:40.233] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(391.2,56.5,573.0,357.5) score=0.958 cls=0 final=(1173.8,169.5,545.2,903.0)
+[2026-12-09 09:56:40.235] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(391.2,57.4,496.0,228.0) score=0.959 cls=0 final=(1173.8,172.1,314.2,511.9)
+[2026-12-09 09:56:40.248] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:40.446] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(387.5,59.5,573.0,357.2) score=0.963 cls=0 final=(1162.5,178.5,556.5,893.2)
+[2026-12-09 09:56:40.448] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(386.8,58.9,464.0,228.0) score=0.961 cls=0 final=(1160.2,176.6,231.8,507.4)
+[2026-12-09 09:56:40.461] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:40.657] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(389.0,51.6,581.5,357.5) score=0.958 cls=0 final=(1167.0,154.9,577.5,917.6)
+[2026-12-09 09:56:40.660] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(389.0,51.2,496.0,228.0) score=0.958 cls=0 final=(1167.0,153.8,321.0,530.2)
+[2026-12-09 09:56:40.672] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:40.870] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.5,49.6,582.0,357.5) score=0.955 cls=0 final=(1159.5,148.9,586.5,923.6)
+[2026-12-09 09:56:40.873] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(386.2,49.1,496.0,228.0) score=0.954 cls=0 final=(1158.8,147.4,329.2,536.6)
+[2026-12-09 09:56:40.885] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:41.081] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(384.5,49.6,576.5,357.5) score=0.958 cls=0 final=(1153.5,148.9,576.0,923.6)
+[2026-12-09 09:56:41.083] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(58.5,53.4,144.0,228.0) score=0.959 cls=0 final=(175.5,160.1,256.5,523.9)
+[2026-12-09 09:56:41.096] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:41.294] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(380.2,53.2,571.5,357.2) score=0.954 cls=0 final=(1140.8,159.8,573.8,912.0)
+[2026-12-09 09:56:41.297] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(379.5,54.6,464.0,228.0) score=0.960 cls=0 final=(1138.5,163.9,253.5,520.1)
+[2026-12-09 09:56:41.310] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:41.507] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(373.2,52.2,563.5,357.5) score=0.960 cls=0 final=(1119.8,156.8,570.8,915.8)
+[2026-12-09 09:56:41.509] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(369.2,51.1,464.0,228.0) score=0.955 cls=0 final=(1107.8,153.4,284.2,530.6)
+[2026-12-09 09:56:41.522] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:41.719] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(54.4,56.0,250.8,356.0) score=0.959 cls=0 final=(163.1,168.0,589.1,900.0)
+[2026-12-09 09:56:41.721] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(54.1,57.2,144.0,196.0) score=0.959 cls=0 final=(162.4,171.8,269.6,416.2)
+[2026-12-09 09:56:41.734] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:41.931] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(361.0,52.2,544.5,357.5) score=0.954 cls=0 final=(1083.0,156.8,550.5,915.8)
+[2026-12-09 09:56:41.933] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=2 raw=(361.5,52.2,464.0,228.0) score=0.956 cls=0 final=(1084.5,156.8,307.5,527.2)
+[2026-12-09 09:56:41.946] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:42.143] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(364.0,52.5,545.5,357.2) score=0.955 cls=0 final=(1092.0,157.5,544.5,914.2)
+[2026-12-09 09:56:42.145] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(58.8,63.9,144.0,228.0) score=0.955 cls=0 final=(176.2,191.6,255.8,492.4)
+[2026-12-09 09:56:42.158] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:42.356] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(61.2,63.1,260.5,356.5) score=0.961 cls=0 final=(183.8,189.4,597.8,880.1)
+[2026-12-09 09:56:42.358] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=2 raw=(369.0,51.5,464.0,228.0) score=0.960 cls=0 final=(1107.0,154.5,285.0,529.5)
+[2026-12-09 09:56:42.370] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:42.568] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(368.5,55.8,545.0,357.2) score=0.963 cls=0 final=(1105.5,167.2,529.5,904.5)
+[2026-12-09 09:56:42.571] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=2 raw=(368.5,56.0,464.0,228.0) score=0.962 cls=0 final=(1105.5,168.0,286.5,516.0)
+[2026-12-09 09:56:42.583] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:42.780] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(368.2,57.9,545.0,357.5) score=0.964 cls=0 final=(1104.8,173.6,530.2,898.9)
+[2026-12-09 09:56:42.782] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(367.5,57.9,464.0,228.0) score=0.964 cls=0 final=(1102.5,173.6,289.5,510.4)
+[2026-12-09 09:56:42.795] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:42.990] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(66.4,59.2,253.1,356.5) score=0.965 cls=0 final=(199.3,177.8,560.1,891.8)
+[2026-12-09 09:56:42.993] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(65.4,59.2,176.0,228.0) score=0.964 cls=0 final=(196.1,177.8,331.9,506.2)
+[2026-12-09 09:56:43.006] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:43.204] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(365.8,49.4,546.0,357.0) score=0.961 cls=0 final=(1097.2,148.1,540.8,922.9)
+[2026-12-09 09:56:43.206] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(364.5,48.8,464.0,228.0) score=0.959 cls=0 final=(1093.5,146.2,298.5,537.8)
+[2026-12-09 09:56:43.219] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:43.437] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(363.5,46.0,545.0,357.0) score=0.958 cls=0 final=(1090.5,138.0,544.5,933.0)
+[2026-12-09 09:56:43.439] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(364.8,45.8,464.0,228.0) score=0.958 cls=0 final=(1094.2,137.2,297.8,546.8)
+[2026-12-09 09:56:43.452] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:43.650] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(370.2,46.1,549.0,357.5) score=0.960 cls=0 final=(1110.8,138.4,536.2,934.1)
+[2026-12-09 09:56:43.652] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=5 raw=(372.0,46.5,464.0,228.0) score=0.960 cls=0 final=(1116.0,139.5,276.0,544.5)
+[2026-12-09 09:56:43.664] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:43.861] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(385.0,47.1,563.5,357.5) score=0.961 cls=0 final=(1155.0,141.4,535.5,931.1)
+[2026-12-09 09:56:43.864] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(386.2,47.2,464.0,228.0) score=0.963 cls=0 final=(1158.8,141.8,233.2,542.2)
+[2026-12-09 09:56:43.877] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:44.073] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(392.5,45.8,574.0,357.2) score=0.962 cls=0 final=(1177.5,137.2,544.5,934.5)
+[2026-12-09 09:56:44.075] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(393.0,44.5,496.0,228.0) score=0.960 cls=0 final=(1179.0,133.5,309.0,550.5)
+[2026-12-09 09:56:44.088] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=2
+[2026-12-09 09:56:44.285] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=5 raw=(400.0,45.6,583.5,357.0) score=0.955 cls=0 final=(1200.0,136.9,550.5,934.1)
+[2026-12-09 09:56:44.288] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=5 raw=(401.0,46.0,496.0,228.0) score=0.958 cls=0 final=(1203.0,138.0,285.0,546.0)
+root@MEC-MB101:/data/sunkx/Media-Cognition-Pipeline/build$ ./MediaCodec ../Test/test2.mp4 out_b3.flv /data/sunkx/model/yolo26s_b3.rknn | grep BDBG
+[2026-12-09 09:56:51.964] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=3
+[2026-12-09 09:56:52.302] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(54.9,45.8,274.5,356.5) score=0.964 cls=0 final=(164.6,137.2,658.9,932.2)
+[2026-12-09 09:56:52.322] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:52.615] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(55.5,44.9,275.0,356.5) score=0.965 cls=0 final=(166.5,134.6,658.5,934.9)
+[2026-12-09 09:56:52.617] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(56.6,45.1,276.0,356.8) score=0.965 cls=0 final=(169.7,135.4,658.3,934.9)
+[2026-12-09 09:56:52.620] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(57.1,44.0,276.2,356.8) score=0.964 cls=0 final=(171.4,132.0,657.4,938.2)
+[2026-12-09 09:56:52.639] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:52.933] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(57.1,43.5,276.5,356.5) score=0.963 cls=0 final=(171.2,130.5,658.3,939.0)
+[2026-12-09 09:56:52.936] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(58.1,43.5,277.0,356.8) score=0.965 cls=0 final=(174.2,130.5,656.8,939.8)
+[2026-12-09 09:56:52.938] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(59.7,43.6,277.5,356.8) score=0.964 cls=0 final=(179.1,130.9,653.4,939.4)
+[2026-12-09 09:56:52.958] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:53.252] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(59.9,42.8,277.5,356.8) score=0.963 cls=0 final=(179.6,128.2,652.9,942.0)
+[2026-12-09 09:56:53.254] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(345.8,46.8,579.5,357.2) score=0.964 cls=0 final=(1037.2,140.2,701.2,931.5)
+[2026-12-09 09:56:53.257] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(393.2,48.2,575.5,357.5) score=0.957 cls=0 final=(1179.8,144.8,546.8,927.8)
+[2026-12-09 09:56:53.277] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:53.571] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(62.3,47.5,279.0,357.2) score=0.969 cls=0 final=(186.9,142.5,650.1,929.2)
+[2026-12-09 09:56:53.573] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(393.0,49.2,575.0,357.5) score=0.958 cls=0 final=(1179.0,147.8,546.0,924.8)
+[2026-12-09 09:56:53.575] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(60.8,55.6,283.5,357.0) score=0.962 cls=0 final=(182.2,166.9,668.2,904.1)
+[2026-12-09 09:56:53.596] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:53.911] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(58.9,56.6,283.2,357.0) score=0.962 cls=0 final=(176.6,169.9,673.1,901.1)
+[2026-12-09 09:56:53.913] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(58.2,57.4,282.8,357.0) score=0.964 cls=0 final=(174.6,172.1,673.7,898.9)
+[2026-12-09 09:56:53.915] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(59.9,56.6,279.2,357.0) score=0.964 cls=0 final=(179.8,169.9,657.9,901.1)
+[2026-12-09 09:56:53.935] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:54.237] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(58.6,55.6,279.0,357.5) score=0.967 cls=0 final=(175.7,166.9,661.3,905.6)
+[2026-12-09 09:56:54.239] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(57.9,54.6,279.2,357.2) score=0.965 cls=0 final=(173.6,163.9,664.1,907.9)
+[2026-12-09 09:56:54.242] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(69.3,52.4,282.8,357.0) score=0.964 cls=0 final=(207.9,157.1,640.3,913.9)
+[2026-12-09 09:56:54.261] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:54.561] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(68.4,53.0,282.2,357.0) score=0.963 cls=0 final=(205.3,159.0,641.4,912.0)
+[2026-12-09 09:56:54.563] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(67.4,53.6,282.0,357.0) score=0.964 cls=0 final=(202.3,160.9,643.7,910.1)
+[2026-12-09 09:56:54.565] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(61.0,54.6,280.0,357.2) score=0.957 cls=0 final=(183.0,163.9,657.0,907.9)
+[2026-12-09 09:56:54.585] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:54.886] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(61.6,54.4,280.0,357.2) score=0.957 cls=0 final=(184.7,163.1,655.3,908.6)
+[2026-12-09 09:56:54.888] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(391.2,54.8,571.0,357.5) score=0.961 cls=0 final=(1173.8,164.2,539.2,908.2)
+[2026-12-09 09:56:54.890] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(389.0,54.2,571.0,357.5) score=0.957 cls=0 final=(1167.0,162.8,546.0,909.8)
+[2026-12-09 09:56:54.908] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:55.210] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(390.0,55.6,572.0,357.5) score=0.957 cls=0 final=(1170.0,166.9,546.0,905.6)
+[2026-12-09 09:56:55.212] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(391.2,56.5,573.0,357.5) score=0.958 cls=0 final=(1173.8,169.5,545.2,903.0)
+[2026-12-09 09:56:55.214] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(387.5,59.5,573.0,357.2) score=0.963 cls=0 final=(1162.5,178.5,556.5,893.2)
+[2026-12-09 09:56:55.233] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:55.525] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.8,58.9,572.5,357.2) score=0.961 cls=0 final=(1160.2,176.6,557.2,895.1)
+[2026-12-09 09:56:55.528] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(386.0,57.4,573.0,357.5) score=0.960 cls=0 final=(1158.0,172.1,561.0,900.4)
+[2026-12-09 09:56:55.530] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(387.5,50.4,582.5,357.2) score=0.957 cls=0 final=(1162.5,151.1,585.0,920.6)
+[2026-12-09 09:56:55.549] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:55.843] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.5,49.6,582.0,357.5) score=0.955 cls=0 final=(1159.5,148.9,586.5,923.6)
+[2026-12-09 09:56:55.846] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(386.2,49.1,581.5,357.5) score=0.954 cls=0 final=(1158.8,147.4,585.8,925.1)
+[2026-12-09 09:56:55.848] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(58.5,53.4,253.2,356.2) score=0.959 cls=0 final=(175.5,160.1,584.2,908.6)
+[2026-12-09 09:56:55.866] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:56.177] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(382.8,50.6,574.0,357.2) score=0.957 cls=0 final=(1148.2,151.9,573.8,919.9)
+[2026-12-09 09:56:56.180] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(382.5,50.9,573.5,357.5) score=0.958 cls=0 final=(1147.5,152.6,573.0,919.9)
+[2026-12-09 09:56:56.182] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(377.2,54.0,569.5,357.5) score=0.961 cls=0 final=(1131.8,162.0,576.8,910.5)
+[2026-12-09 09:56:56.201] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:56.501] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(375.0,53.5,566.0,357.5) score=0.962 cls=0 final=(1125.0,160.5,573.0,912.0)
+[2026-12-09 09:56:56.503] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(373.2,52.2,563.5,357.5) score=0.960 cls=0 final=(1119.8,156.8,570.8,915.8)
+[2026-12-09 09:56:56.506] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(54.1,57.2,250.0,355.8) score=0.959 cls=0 final=(162.4,171.8,587.6,895.5)
+[2026-12-09 09:56:56.524] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:56.825] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(55.1,58.9,249.2,355.8) score=0.959 cls=0 final=(165.4,176.6,582.4,890.6)
+[2026-12-09 09:56:56.827] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(359.5,47.9,546.0,357.5) score=0.958 cls=0 final=(1078.5,143.6,559.5,928.9)
+[2026-12-09 09:56:56.829] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(362.2,52.6,545.5,357.5) score=0.954 cls=0 final=(1086.8,157.9,549.8,914.6)
+[2026-12-09 09:56:56.848] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:57.148] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(364.0,52.5,545.5,357.2) score=0.955 cls=0 final=(1092.0,157.5,544.5,914.2)
+[2026-12-09 09:56:57.151] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(58.8,63.9,255.4,356.5) score=0.955 cls=0 final=(176.2,191.6,589.9,877.9)
+[2026-12-09 09:56:57.153] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=2 raw=(369.2,52.4,545.5,357.2) score=0.962 cls=0 final=(1107.8,157.1,528.8,914.6)
+[2026-12-09 09:56:57.172] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:57.471] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(369.5,53.4,546.0,357.2) score=0.962 cls=0 final=(1108.5,160.1,529.5,911.6)
+[2026-12-09 09:56:57.473] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(369.5,53.9,545.5,357.5) score=0.962 cls=0 final=(1108.5,161.6,528.0,910.9)
+[2026-12-09 09:56:57.475] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=2 raw=(368.2,57.9,545.0,357.5) score=0.964 cls=0 final=(1104.8,173.6,530.2,898.9)
+[2026-12-09 09:56:57.493] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:57.793] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(367.5,57.9,544.5,357.5) score=0.964 cls=0 final=(1102.5,173.6,531.0,898.9)
+[2026-12-09 09:56:57.795] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(367.2,57.1,545.0,357.2) score=0.963 cls=0 final=(1101.8,171.4,533.2,900.4)
+[2026-12-09 09:56:57.797] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(366.5,52.8,547.5,357.0) score=0.959 cls=0 final=(1099.5,158.2,543.0,912.8)
+[2026-12-09 09:56:57.816] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:58.116] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(366.5,51.5,547.0,356.8) score=0.960 cls=0 final=(1099.5,154.5,541.5,915.8)
+[2026-12-09 09:56:58.118] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(366.2,51.1,547.0,357.0) score=0.961 cls=0 final=(1098.8,153.4,542.2,917.6)
+[2026-12-09 09:56:58.120] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(363.5,46.0,545.0,357.0) score=0.958 cls=0 final=(1090.5,138.0,544.5,933.0)
+[2026-12-09 09:56:58.139] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:58.439] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(364.8,45.8,545.5,357.0) score=0.958 cls=0 final=(1094.2,137.2,542.2,933.8)
+[2026-12-09 09:56:58.442] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(366.2,45.6,546.0,357.0) score=0.961 cls=0 final=(1098.8,136.9,539.2,934.1)
+[2026-12-09 09:56:58.444] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=2 raw=(75.6,59.0,277.8,356.8) score=0.962 cls=0 final=(226.7,177.0,606.6,893.2)
+[2026-12-09 09:56:58.462] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:58.762] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(76.7,59.8,282.0,356.8) score=0.960 cls=0 final=(230.1,179.2,615.9,891.0)
+[2026-12-09 09:56:58.765] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(78.3,59.6,285.2,356.5) score=0.962 cls=0 final=(234.9,178.9,620.8,890.6)
+[2026-12-09 09:56:58.767] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(392.5,45.8,574.0,357.2) score=0.962 cls=0 final=(1177.5,137.2,544.5,934.5)
+[2026-12-09 09:56:58.785] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=3/3 batch=3
+[2026-12-09 09:56:59.083] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(393.0,44.5,576.0,357.0) score=0.960 cls=0 final=(1179.0,133.5,549.0,937.5)
+[2026-12-09 09:56:59.085] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(394.0,43.8,577.5,357.2) score=0.959 cls=0 final=(1182.0,131.2,550.5,940.5)
+[2026-12-09 09:56:59.087] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=5 raw=(401.2,46.9,585.0,357.0) score=0.958 cls=0 final=(1203.8,140.6,551.2,930.4)
+[2026-12-09 09:56:59.100] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=2/2 batch=3
+[2026-12-09 09:56:59.399] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(401.8,46.4,585.5,357.0) score=0.960 cls=0 final=(1205.2,139.1,551.2,931.9)
+[2026-12-09 09:56:59.401] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=6 raw=(403.0,46.2,585.5,357.0) score=0.960 cls=0 final=(1209.0,138.8,547.5,932.2)
+root@MEC-MB101:/data/sunkx/Media-Cognition-Pipeline/build$ ./MediaCodec ../Test/test2.mp4 out_b4.flv /data/sunkx/model/yolo26s_b4.rknn | grep BDBG
+[2026-12-09 09:57:17.530] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=1/1 batch=4
+[2026-12-09 09:57:17.983] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(54.9,45.8,274.5,356.5) score=0.964 cls=0 final=(164.6,137.2,658.9,932.2)
+[2026-12-09 09:57:18.011] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:18.424] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(55.5,44.9,275.0,356.5) score=0.965 cls=0 final=(166.5,134.6,658.5,934.9)
+[2026-12-09 09:57:18.427] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(56.6,45.1,276.0,356.8) score=0.965 cls=0 final=(169.7,135.4,658.3,934.9)
+[2026-12-09 09:57:18.429] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(57.1,44.0,276.2,356.8) score=0.964 cls=0 final=(171.4,132.0,657.4,938.2)
+[2026-12-09 09:57:18.432] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(57.1,43.5,276.5,356.5) score=0.963 cls=0 final=(171.2,130.5,658.3,939.0)
+[2026-12-09 09:57:18.458] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:18.851] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(58.1,43.5,277.0,356.8) score=0.965 cls=0 final=(174.2,130.5,656.8,939.8)
+[2026-12-09 09:57:18.854] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(59.7,43.6,277.5,356.8) score=0.964 cls=0 final=(179.1,130.9,653.4,939.4)
+[2026-12-09 09:57:18.857] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(59.9,42.8,277.5,356.8) score=0.963 cls=0 final=(179.6,128.2,652.9,942.0)
+[2026-12-09 09:57:18.859] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(364.8,47.9,580.5,357.0) score=0.965 cls=0 final=(1094.2,143.6,647.2,927.4)
+[2026-12-09 09:57:18.887] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:19.298] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(58.2,52.8,283.2,357.0) score=0.963 cls=0 final=(174.8,158.2,675.0,912.8)
+[2026-12-09 09:57:19.300] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(61.3,53.9,283.8,357.0) score=0.963 cls=0 final=(183.9,161.6,667.3,909.4)
+[2026-12-09 09:57:19.302] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(60.8,55.6,283.5,357.0) score=0.962 cls=0 final=(182.2,166.9,668.2,904.1)
+[2026-12-09 09:57:19.304] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(58.9,56.6,283.2,357.0) score=0.962 cls=0 final=(176.6,169.9,673.1,901.1)
+[2026-12-09 09:57:19.331] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:19.739] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(58.6,55.6,279.0,357.5) score=0.967 cls=0 final=(175.7,166.9,661.3,905.6)
+[2026-12-09 09:57:19.742] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(57.9,54.6,279.2,357.2) score=0.965 cls=0 final=(173.6,163.9,664.1,907.9)
+[2026-12-09 09:57:19.744] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(57.7,54.0,280.0,357.0) score=0.966 cls=0 final=(173.1,162.0,666.9,909.0)
+[2026-12-09 09:57:19.746] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=4 raw=(59.1,53.5,281.2,357.0) score=0.965 cls=0 final=(177.4,160.5,666.4,910.5)
+[2026-12-09 09:57:19.771] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:20.171] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(67.4,53.6,282.0,357.0) score=0.964 cls=0 final=(202.3,160.9,643.7,910.1)
+[2026-12-09 09:57:20.173] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=2 raw=(67.2,54.0,281.5,357.2) score=0.964 cls=0 final=(201.8,162.0,642.8,909.8)
+[2026-12-09 09:57:20.176] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(393.2,56.8,573.0,357.5) score=0.954 cls=0 final=(1179.8,170.2,539.2,902.2)
+[2026-12-09 09:57:20.178] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=4 raw=(66.8,55.2,280.5,357.5) score=0.963 cls=0 final=(200.4,165.8,641.1,906.8)
+[2026-12-09 09:57:20.203] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:20.583] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(52.5,53.0,271.5,357.0) score=0.961 cls=0 final=(157.5,159.0,657.0,912.0)
+[2026-12-09 09:57:20.585] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(389.0,54.2,571.0,357.5) score=0.957 cls=0 final=(1167.0,162.8,546.0,909.8)
+[2026-12-09 09:57:20.587] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(390.0,55.6,572.0,357.5) score=0.957 cls=0 final=(1170.0,166.9,546.0,905.6)
+[2026-12-09 09:57:20.590] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(391.2,56.5,573.0,357.5) score=0.958 cls=0 final=(1173.8,169.5,545.2,903.0)
+[2026-12-09 09:57:20.614] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:21.017] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.0,57.4,573.0,357.5) score=0.960 cls=0 final=(1158.0,172.1,561.0,900.4)
+[2026-12-09 09:57:21.019] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(386.2,55.4,574.5,357.2) score=0.956 cls=0 final=(1158.8,166.1,564.8,905.6)
+[2026-12-09 09:57:21.022] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(388.0,53.8,577.5,357.5) score=0.958 cls=0 final=(1164.0,161.2,568.5,911.2)
+[2026-12-09 09:57:21.024] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(388.5,52.4,579.5,357.5) score=0.957 cls=0 final=(1165.5,157.1,573.0,915.4)
+[2026-12-09 09:57:21.049] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:21.445] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.5,49.6,582.0,357.5) score=0.955 cls=0 final=(1159.5,148.9,586.5,923.6)
+[2026-12-09 09:57:21.447] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(386.2,49.1,581.5,357.5) score=0.954 cls=0 final=(1158.8,147.4,585.8,925.1)
+[2026-12-09 09:57:21.450] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(386.0,48.6,581.0,357.2) score=0.955 cls=0 final=(1158.0,145.9,585.0,925.9)
+[2026-12-09 09:57:21.452] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(385.5,48.4,580.0,357.5) score=0.958 cls=0 final=(1156.5,145.1,583.5,927.4)
+[2026-12-09 09:57:21.476] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:21.856] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(379.5,54.6,570.5,357.5) score=0.960 cls=0 final=(1138.5,163.9,573.0,908.6)
+[2026-12-09 09:57:21.858] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(377.2,54.0,569.5,357.5) score=0.961 cls=0 final=(1131.8,162.0,576.8,910.5)
+[2026-12-09 09:57:21.860] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(375.0,53.5,566.0,357.5) score=0.962 cls=0 final=(1125.0,160.5,573.0,912.0)
+[2026-12-09 09:57:21.862] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(373.2,52.2,563.5,357.5) score=0.960 cls=0 final=(1119.8,156.8,570.8,915.8)
+[2026-12-09 09:57:21.887] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:22.269] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(359.5,47.9,546.0,357.5) score=0.958 cls=0 final=(1078.5,143.6,559.5,928.9)
+[2026-12-09 09:57:22.271] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(54.9,62.1,248.4,356.5) score=0.955 cls=0 final=(164.6,186.4,580.5,883.1)
+[2026-12-09 09:57:22.273] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(53.4,63.0,248.2,356.5) score=0.954 cls=0 final=(160.1,189.0,584.6,880.5)
+[2026-12-09 09:57:22.275] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(57.1,64.0,248.5,356.5) score=0.953 cls=0 final=(171.2,192.0,574.3,877.5)
+[2026-12-09 09:57:22.304] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:22.696] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(364.0,52.5,545.5,357.2) score=0.955 cls=0 final=(1092.0,157.5,544.5,914.2)
+[2026-12-09 09:57:22.699] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(58.8,63.9,255.4,356.5) score=0.955 cls=0 final=(176.2,191.6,589.9,877.9)
+[2026-12-09 09:57:22.701] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=2 raw=(365.8,53.5,545.5,357.5) score=0.958 cls=0 final=(1097.2,160.5,539.2,912.0)
+[2026-12-09 09:57:22.703] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(367.0,53.4,545.5,357.2) score=0.958 cls=0 final=(1101.0,160.1,535.5,911.6)
+[2026-12-09 09:57:22.728] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:23.124] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=2 raw=(368.5,55.8,545.0,357.2) score=0.963 cls=0 final=(1105.5,167.2,529.5,904.5)
+[2026-12-09 09:57:23.127] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=2 raw=(368.5,56.0,544.5,357.5) score=0.962 cls=0 final=(1105.5,168.0,528.0,904.5)
+[2026-12-09 09:57:23.129] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=2 raw=(368.2,56.8,544.5,357.2) score=0.964 cls=0 final=(1104.8,170.2,528.8,901.5)
+[2026-12-09 09:57:23.131] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=2 raw=(368.8,57.6,545.0,357.2) score=0.964 cls=0 final=(1106.2,172.9,528.8,898.9)
+[2026-12-09 09:57:23.155] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:23.550] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(367.0,53.5,547.5,357.0) score=0.960 cls=0 final=(1101.0,160.5,541.5,910.5)
+[2026-12-09 09:57:23.553] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(366.5,52.8,547.5,357.0) score=0.959 cls=0 final=(1099.5,158.2,543.0,912.8)
+[2026-12-09 09:57:23.555] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=3 raw=(366.5,51.5,547.0,356.8) score=0.960 cls=0 final=(1099.5,154.5,541.5,915.8)
+[2026-12-09 09:57:23.557] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=3 raw=(366.2,51.1,547.0,357.0) score=0.961 cls=0 final=(1098.8,153.4,542.2,917.6)
+[2026-12-09 09:57:23.582] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:23.961] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=4 raw=(363.5,46.0,545.0,357.0) score=0.958 cls=0 final=(1090.5,138.0,544.5,933.0)
+[2026-12-09 09:57:23.963] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=3 raw=(364.8,45.8,545.5,357.0) score=0.958 cls=0 final=(1094.2,137.2,542.2,933.8)
+[2026-12-09 09:57:23.966] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(366.2,45.6,546.0,357.0) score=0.961 cls=0 final=(1098.8,136.9,539.2,934.1)
+[2026-12-09 09:57:23.968] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=4 raw=(368.2,45.6,547.5,357.0) score=0.959 cls=0 final=(1104.8,136.9,537.8,934.1)
+[2026-12-09 09:57:23.994] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:24.387] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=3 raw=(386.2,47.2,565.5,357.2) score=0.963 cls=0 final=(1158.8,141.8,537.8,930.0)
+[2026-12-09 09:57:24.390] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=4 raw=(388.0,47.1,567.5,357.5) score=0.963 cls=0 final=(1164.0,141.4,538.5,931.1)
+[2026-12-09 09:57:24.392] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=4 raw=(388.5,47.2,570.0,357.5) score=0.955 cls=0 final=(1165.5,141.8,544.5,930.8)
+[2026-12-09 09:57:24.394] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=4 raw=(391.0,46.8,572.0,357.2) score=0.958 cls=0 final=(1173.0,140.2,543.0,931.5)
+[2026-12-09 09:57:24.419] [debug] [YoloDetectionRKNNNode.cpp:575] [BDBG] round fresh=4/4 batch=4
+[2026-12-09 09:57:24.854] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=0 count=5 raw=(400.0,45.6,583.5,357.0) score=0.955 cls=0 final=(1200.0,136.9,550.5,934.1)
+[2026-12-09 09:57:24.857] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=1 count=5 raw=(401.0,46.0,584.5,357.0) score=0.958 cls=0 final=(1203.0,138.0,550.5,933.0)
+[2026-12-09 09:57:24.859] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=2 count=5 raw=(401.2,46.9,585.0,357.0) score=0.958 cls=0 final=(1203.8,140.6,551.2,930.4)
+[2026-12-09 09:57:24.861] [debug] [YoloDetectionRKNNNode.cpp:383] [BDBG] b=3 count=4 raw=(401.8,46.4,585.5,357.0) score=0.960 cls=0 final=(1205.2,139.1,551.2,931.9)
+root@MEC-MB101:/data/sunkx/Media-Cognition-Pipeline/build$
