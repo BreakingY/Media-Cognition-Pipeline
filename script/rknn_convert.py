@@ -1,9 +1,9 @@
 import sys
 from rknn.api import RKNN
 
-DATASET_PATH = '../../../datasets/COCO/coco_subset_20.txt' # TODO
+DATASET_PATH = './coco_subset_20.txt'
 DEFAULT_RKNN_PATH = './yolo26s.rknn'
-DEFAULT_QUANT = False
+DEFAULT_QUANT = True
 
 # YOLO26 truncated output nodes (Sigmoid for detection scores, Mul_2 for bounding boxes)
 YOLO26_OUTPUTS = ['/model.23/Sigmoid_output_0', '/model.23/Mul_2_output_0']
@@ -16,7 +16,7 @@ YOLO26_OUTPUTS = ['/model.23/Sigmoid_output_0', '/model.23/Mul_2_output_0']
 # ]
 def parse_arg():
     if len(sys.argv) < 3:
-        print("Usage: python3 {} onnx_model_path [platform] [dtype(optional)] [output_rknn_path(optional)]".format(sys.argv[0]));
+        print("Usage: python3 {} onnx_model_path [platform] [dtype(optional)] [output_rknn_path(optional)] [rknn_batch_size(optional)]".format(sys.argv[0]));
         print("       platform choose from [rk3562, rk3566, rk3568, rk3576, rk3588, rv1103, rv1106, rv1126B]")
         print("       dtype choose from [i8, fp] for [rk3562, rk3566, rk3568, rk3576, rk3588, rv1126b]")
         print("       dtype choose from [u8, fp] for [rv1109, rv1126, rk1808]")
@@ -42,10 +42,18 @@ def parse_arg():
     else:
         output_path = DEFAULT_RKNN_PATH
 
-    return model_path, platform, do_quant, output_path
+    rknn_batch_size = None
+    if len(sys.argv) > 5:
+        try:
+            rknn_batch_size = int(sys.argv[5])
+        except ValueError:
+            print("ERROR: Invalid rknn_batch_size: {}".format(sys.argv[5]))
+            exit(1)
+
+    return model_path, platform, do_quant, output_path, rknn_batch_size
 
 if __name__ == '__main__':
-    model_path, platform, do_quant, output_path = parse_arg()
+    model_path, platform, do_quant, output_path, rknn_batch_size = parse_arg()
 
     # Create RKNN object
     rknn = RKNN(verbose=False)
@@ -70,7 +78,7 @@ if __name__ == '__main__':
 
     # Build model
     print('--> Building model')
-    ret = rknn.build(do_quantization=do_quant, dataset=DATASET_PATH)
+    ret = rknn.build(do_quantization=do_quant, dataset=DATASET_PATH, rknn_batch_size=rknn_batch_size)
     if ret != 0:
         print('Build model failed!')
         exit(ret)
