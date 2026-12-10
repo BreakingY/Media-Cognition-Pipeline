@@ -1,8 +1,13 @@
 #include "McpDetectionConfig.h"
 #ifdef MCP_DETECTION
 #include "TrackerNode.h"
+#include <tuple>
 TrackerNode::TrackerNode(int fps){
-    tracker_ = std::make_unique<byte_track::BYTETracker>(fps, fps * 2);
+    if constexpr (TRACKER_TYPE == TRACKER_ALGO_OCSORT) {
+        oc_sort_tracker_ = std::make_unique<ocsort::OCSort>(0.5f, fps * 2, 3, 0.3f, 3, "iou", 0.2f, false);
+    } else {
+        byte_tracker_ = std::make_unique<byte_track::BYTETracker>(fps, fps * 2);
+    }
 }
 TrackerNode::~TrackerNode(){
     abort_ = true;
@@ -22,16 +27,14 @@ static float IoU(const cv::Rect2f& a, const cv::Rect2f& b) {
     float uni = a.area() + b.area() - inter;
     return uni <= 0.f ? 0.f : inter / uni;
 }
-void TrackerNode::TrackUpdate(ImgPacket *packet){
-    DetectionInfo info = packet->info;
-    std::vector<Detection> &dets = info.dets;
+void TrackerNode::TrackUpdate_BYTETracker(std::vector<Detection> &dets){
     std::vector<byte_track::Object> objects;
     for (auto& d : dets) {
         d.track_id = 0;
         byte_track::Object object(byte_track::Rect(d.box.x, d.box.y, d.box.width, d.box.height), d.class_id, d.score);
         objects.push_back(object);
     }
-    const std::vector<byte_track::BYTETracker::STrackPtr> outputs = tracker_->update(objects);
+    const std::vector<byte_track::BYTETracker::STrackPtr> outputs = byte_tracker_->update(objects);
     std::vector<int> allocate_idx;
     for(int k = 0; k < outputs.size(); k++){
         const auto &outputs_per_frame = outputs[k];
@@ -53,6 +56,34 @@ void TrackerNode::TrackUpdate(ImgPacket *packet){
             allocate_idx.push_back(k);
             dets[best_match_idx].track_id = track_id;
         }
+    }
+}
+void TrackerNode::TrackUpdate_OC_SORT(std::vector<Detection> &dets){
+    Eigen::MatrixXf objects((int)dets.size(), 6); // 每行[x1,y1,x2,y2,score,class]，空帧传0行矩阵使轨迹正常老化
+    std::map<std::tuple<float, float, float, float>, size_t> bbox_map; // 轨迹输出的框坐标即本帧检测框原值(OC-SORT回传不做平滑)，用坐标精确回查id
+    auto make_bbox_key = [](const cv::Rect2f &r){ return std::make_tuple(r.x, r.y, r.x + r.width, r.y + r.height); };
+    for (size_t i = 0; i < dets.size(); ++i) {
+        dets[i].track_id = 0;
+        objects.row((int)i) << dets[i].box.x, dets[i].box.y, dets[i].box.x + dets[i].box.width, dets[i].box.y + dets[i].box.height,
+                              dets[i].score, (float)dets[i].class_id;
+        bbox_map.emplace(make_bbox_key(dets[i].box), i); // emplace重复key不覆盖，先到先得
+    }
+    const std::vector<Eigen::RowVectorXf> outputs = oc_sort_tracker_->update(objects); // 每行[x1,y1,x2,y2,id,class,score]
+    for (size_t k = 0; k < outputs.size(); k++) {
+        const auto &outputs_per_frame = outputs[k];
+        auto it = bbox_map.find(std::make_tuple(outputs_per_frame(0), outputs_per_frame(1), outputs_per_frame(2), outputs_per_frame(3)));
+        if (it != bbox_map.end()) {
+            dets[it->second].track_id = (size_t)outputs_per_frame(4);
+        }
+    }
+}
+void TrackerNode::TrackUpdate(ImgPacket *packet){
+    DetectionInfo info = packet->info;
+    std::vector<Detection> &dets = info.dets;
+    if constexpr (TRACKER_TYPE == TRACKER_ALGO_OCSORT) {
+        TrackUpdate_OC_SORT(dets);
+    } else {
+        TrackUpdate_BYTETracker(dets);
     }
     packet->info = info;
 }

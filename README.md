@@ -101,6 +101,8 @@
 * ultralytics版本要求>=8.4.10
 * 导出onnx: `pip install ultralytics` && `yolo export model=yolo26s.pt format=onnx imgsz=640 dynamic=True simplify=True`
   * 注意：YOLO26为端到端(NMS-free)模型，导出输出固定为`[N,300,6]`(x1,y1,x2,y2,score,class)，图内已完成NMS，`nms`参数无效。本项目后处理已按该格式实现；若换回YOLO11等输出`[N,4+nc,8400]`(需本地NMS)的模型，把各平台`YoloDetection*Node.cpp`中的`YOLO_E2E_OUTPUT`开关由1改为0即可。
+* 目标跟踪：支持ByteTrack和OC-SORT两种跟踪算法(子模块`third_party/ByteTrack-cpp`、`third_party/OC_SORT_CPP`)，默认OC-SORT。
+  * 切换：修改`Cognition/Detection/TrackerNode.h`中`TRACKER_TYPE`(改为`TRACKER_ALGO_BYTE`即ByteTrack)，重新编译。
 
 # 框架搭建
 * Warpper
@@ -131,6 +133,7 @@
 * spdlog: https://github.com/gabime/spdlog
 * Bitstream: https://github.com/ireader/avcodec
 * ByteTrack: https://github.com/Vertical-Beach/ByteTrack-cpp
+* OC-SORT: https://github.com/Postroggy/OC_SORT_CPP
 * librtmp: https://git.ffmpeg.org/rtmpdump
 * pybind11: https://github.com/pybind/pybind11 v2.12.0
 * libflv: https://github.com/BreakingY/libflv

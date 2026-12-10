@@ -19,7 +19,7 @@
 #include "log_helpers.h"
 #include "TimeMetrics.h"
 #define ALIGN(a, n) (((a) + (n) - 1) / (n) * (n))
-static constexpr int kPoolBlocks = 8; // 设备地址分支内存池块数，GPUMemPool 分配处使用
+static constexpr int kPoolBlocks = 4; // 设备地址分支内存池块数，GPUMemPool 分配处使用
 /// =======================
 /// Infer Data Listener
 /// =======================

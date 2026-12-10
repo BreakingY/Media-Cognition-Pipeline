@@ -22,3 +22,6 @@
 [submodule "third_party/pybind11"]
 	path = src/third_party/pybind11
 	url = https://github.com/pybind/pybind11.git
+[submodule "src/third_party/OC_SORT_CPP"]
+	path = src/third_party/OC_SORT_CPP
+	url = https://github.com/Postroggy/OC_SORT_CPP.git

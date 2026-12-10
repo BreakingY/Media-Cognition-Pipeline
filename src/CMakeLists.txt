@@ -247,10 +247,12 @@ if(DETECTION_NVIDIA OR DETECTION_ASCEND OR DETECTION_HYGON OR DETECTION_ROCKCHIP
     include_directories(
         Cognition/Detection
         third_party/ByteTrack-cpp/include
+        third_party/OC_SORT_CPP/include
         /usr/include/eigen3
     )
     aux_source_directory(Cognition/Detection DETECTION)
     aux_source_directory(third_party/ByteTrack-cpp/src BYTETRACK)
+    aux_source_directory(third_party/OC_SORT_CPP/src OC_SORT)
 
 endif()
 
@@ -385,6 +387,7 @@ add_library(
     # Detection
     ${DETECTION}
     ${BYTETRACK}
+    ${OC_SORT}
     ${DATA_PROCESS_CUDA_SOURCES}
 )
 
