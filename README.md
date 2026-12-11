@@ -108,6 +108,7 @@
 * Warpper
 * 基于解封装、编解码、封装、视觉感知模块搭建通用媒体处理及感知框架。
 * 因为mp4需要在程序结束的时候写入尾数据，对于rtsp/rtmp实时流不适用，实时流写文件推荐使用flv和ts。
+* MediaWrapper构造函数的output可为nullptr，此时不创建编码器和输出(文件/推流)，解封装、解码、感知推理及回调流程照常运行，适用于只需取解码帧数据或运行感知推理、不需要落盘/推流的场景。
 
 # 说明
 * 支持格式，视频：H264/H265，音频：AAC。
@@ -183,11 +184,9 @@
 * 流媒体处理库：为Python提供高性能的视频处理功能，包括音视频采集、编解码加速、帧数据交互以及实时流媒体处理。
 * 典型应用场景：C++负责视频采集(文件，实时流)、编解码加速、输出(文件，实时流)；Python负责目标检测、人脸识别、行为分析等模型算法。
 * 编译选项：`-DMCP_PYBIND=ON`时，编解码方案(`FFMPEG_SOFT/FFMPEG_NVIDIA/NVIDIA_SDK_X86/NVIDIA_SDK_ARM/DVPP_MPI/MPP`)必须开启且只能开启其中一种；视觉感知(`DETECTION_NVIDIA/DETECTION_ASCEND/DETECTION_HYGON/DETECTION_ROCKCHIP`)可以都不开，开启时也只能开启其中一种：
-  * 不开`DETECTION_*`：只支持媒体库模式，C++负责采集/编解码/输出，Python负责算法；
-  * 开启`DETECTION_*`：支持两种用法，运行时由Python的选择决定：
-    * 媒体库模式：不传模型、`registerImgcallback`注册回调，同上；
-    * pipeline模式：`createMcpObject(输入, 输出, device_id, 模型文件)`传入模型且**不注册回调**，C++侧完成解码->检测+跟踪->画框->编码->输出的完整流水线，Python仅做生命周期管理，示例`demo_pipeline.py`；
-    * 注意：开启检测编译时，每个对象必须"传模型"或"注册回调"二选一，两者都不传行为未定义。
+   * 不开`DETECTION_*`：媒体库模式，C++负责采集/编解码/输出，Python负责算法(`registerImgcallback`注册回调)；
+    * 开启`DETECTION_*`：模型必传(不传抛异常；纯媒体库用法请使用未开`DETECTION_*`的编译包)，推理回调模式：传入模型、`registerDetcallback`注册回调，C++侧完成解码->检测+跟踪，把解码帧和检测目标列表`(track_id, class_id, class_name, score, x1, y1, x2, y2)`一起回调给Python，由Python处理业务逻辑；不传output则只回调，有output则C++侧把检测目标画在图像上后编码写入输出文件或实时流(此时回调收到的是原始帧拷贝)，示例`demo_pipeline.py`；
+* `createMcpObject(输入, output, device_id, 模型文件)`的output可不传或传None(C++侧即nullptr)：不创建编码器和输出，不做编码落盘/推流，`addVideoFrame`/`addAudioFrame`此时调用无效果(不报错)，注册的回调不受影响。
 * 如果要指定特定python版本，请参考下面命令,例如编译python3.12和python3.7
   * `-DPython3_LIBRARY=/usr/local/lib/libpython3.12.so -DPython3_INCLUDE_DIR=/usr/local/include/python3.12 -DPython3_EXECUTABLE=/usr/local/bin/python3.12`
   * `-DPython3_LIBRARY=/usr/local/lib/libpython3.7m.so -DPython3_INCLUDE_DIR=/usr/local/include/python3.7m -DPython3_EXECUTABLE=/usr/local/bin/python3.7`
@@ -196,8 +195,8 @@
   2. cd build
   3. `cmake -D<FFMPEG_SOFT/FFMPEG_NVIDIA/NVIDIA_SDK_X86/NVIDIA_SDK_ARM/DVPP_MPI/MPP>=ON <-DENABLE_SRT=ON> -DMCP_PYBIND=ON ..`
   4. make -j
-   5. python demo.py
-   6. pipeline模式(需额外开启任一`DETECTION_*`编译): `python demo_pipeline.py <输入> <输出> <模型文件>`
+    5. python demo.py(未开DETECTION_*的编译包)
+    6. 推理回调模式(需额外开启任一`DETECTION_*`编译): `python demo_pipeline.py <输入> <模型文件>`(只回调) / `python demo_pipeline.py <输入> <输出> <模型文件>`(回调，且C++画框后输出文件/实时流)
 
 # 技术交流
 * kxsun617@163.com

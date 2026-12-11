@@ -25,8 +25,8 @@ void cleanUp(){
     cleanup_logger();
 }
 
-void* createMcpObject(const std::string &rtsp, const std::string &rtmp, int device_id, const std::optional<std::string> &model){
-    MediaWrapper *wrapper = new MediaWrapper(rtsp.c_str(), rtmp.c_str(), model.has_value() ? model->c_str() : nullptr, device_id);
+void* createMcpObject(const std::string &rtsp, const std::optional<std::string> &rtmp, int device_id, const std::optional<std::string> &model){
+    MediaWrapper *wrapper = new MediaWrapper(rtsp.c_str(), rtmp.has_value() ? rtmp->c_str() : nullptr, model.has_value() ? model->c_str() : nullptr, device_id);
     return (void *)wrapper;
 }
 
@@ -52,6 +52,14 @@ void registerImgcallback(void* obj, FrameCallbackFuncVideo video_cb, FrameCallba
        wrapper->InitImgPycallback(video_cb, audio_cb);
     }
 }
+#ifdef MCP_DETECTION
+void registerDetcallback(void* obj, FrameCallbackFuncDet det_cb, FrameCallbackFuncAudio audio_cb) {
+    if(obj){
+       MediaWrapper *wrapper = (MediaWrapper *)obj;
+       wrapper->InitDetPycallback(det_cb, audio_cb);
+    }
+}
+#endif
 void addVideoFrame(void* obj, py::array_t<uint8_t> arr){
     if(obj){
        MediaWrapper *wrapper = (MediaWrapper *)obj;
@@ -79,11 +87,14 @@ PYBIND11_MODULE(mcp_module, m) {
     m.def("initialization", &initialization);
     m.def("cleanUp", &cleanUp);
 
-	m.def("createMcpObject", &createMcpObject, py::arg("input"), py::arg("output"), py::arg("device_id") = 0, py::arg("model") = py::none());
+	m.def("createMcpObject", &createMcpObject, py::arg("input"), py::arg("output") = py::none(), py::arg("device_id") = 0, py::arg("model") = py::none());
     m.def("destoryMcpObject", &destoryMcpObject);
     m.def("overHandle", &overHandle);
 
     m.def("registerImgcallback", &registerImgcallback);
+#ifdef MCP_DETECTION
+    m.def("registerDetcallback", &registerDetcallback);
+#endif
     m.def("addVideoFrame", &addVideoFrame);
     m.def("addAudioFrame", &addAudioFrame);
 }

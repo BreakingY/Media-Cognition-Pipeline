@@ -1,4 +1,5 @@
 # -*-coding:utf-8 -*-
+# 媒体库模式多路并发/FPS统计测试脚本，仅适用于未开DETECTION_*的pybind编译包
 import mcp_module
 import time
 import cv2

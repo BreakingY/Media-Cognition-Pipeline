@@ -1,4 +1,5 @@
 #include "MediaWrapper.h"
+#include <stdexcept>
 static int64_t GetCurrentTimeMs()
 {
     auto now = std::chrono::steady_clock::now();
@@ -8,30 +9,47 @@ static int64_t GetCurrentTimeMs()
 static constexpr AVSampleFormat kPcmFmt = AV_SAMPLE_FMT_S16;
 static constexpr int kPcmChannels = 2;
 static constexpr int kPcmRate = 44100;
-/**
- * 组装 pipeline(源->解码->感知/回调->编码->封装)。MCP_PYBIND 决定帧数据给 C++ 还是 Python，eng_path 决定是否加载检测引擎，二者正交。
- * - 纯 C++(Test/main.cpp)：无 DETECTION_* 时解码直通编码；有 DETECTION_* 时必须传模型，帧走 检测+跟踪->画框->编码。
- * - 仅 MCP_PYBIND(无 DETECTION_*)：恒为媒体库模式，eng_path 被忽略，解码帧一律回调给 Python，处理后 addVideoFrame/addAudioFrame 送回再编码封装。
- * - MCP_PYBIND+DETECTION(运行时二选一，eng_path 即判据)：
- *   a) 媒体库模式(不传模型+注册回调)：不加载引擎，解码帧出 host Mat/PCM 回调给 Python(故不开零拷贝)，
- *      Python 处理后 addVideoFrame/addAudioFrame 送回再编码封装。
- *   b) pipeline 模式(传模型+不注册回调)：构造时加载引擎，检测+跟踪+画框+编码+封装全在 C++ 完成，开设备指针零拷贝。
- */
 MediaWrapper::MediaWrapper(const char *input, const char *output, const char *eng_path, int device_id)
 {
     device_id_ = device_id;
 #ifdef MCP_DETECTION
-    if(eng_path != nullptr){ // pybind媒体库模式不传模型(None)，检测流水线模式才初始化
-        eng_path_ = eng_path;
-        DetectModelInit(eng_path_, device_id_);
+    if(eng_path == nullptr){
+        log_error("eng_path is required in detection build");
+        throw std::invalid_argument("eng_path is required when detection is enabled");
     }
+    eng_path_ = eng_path;
+    DetectModelInit(eng_path_, device_id_);
 #endif
+    has_output_ = (output != nullptr);
+    if(has_output_){
+        size_t len = strlen(output);
+        if( strncmp(output, "rtmp://", 7) == 0 ){
+            rtmp_push_client_ = new RtmpPushClient(output, FLV_RTMP);
+        }
+        else if( len >= 4 && memcmp(output + len - 4, ".flv", 4) == 0 ){
+            rtmp_push_client_ = new RtmpPushClient(output, FLV_FILE);
+        }
+        else if( len >= 4 && memcmp(output + len - 4, ".mp4", 4) == 0 ){
+            mp4_muxer_ = new Muxer(output);
+        }
+        else if( len >= 3 && memcmp(output + len - 3, ".ts", 3) == 0 ){
+            ts_muxer_client_ = new TsMuxerClient(output, TS_FILE);
+        }
+        else if( strncmp(output, "srt://", 6) == 0 ){
+            ts_muxer_client_ = new TsMuxerClient(output, TS_SRT);
+        }
+        else{
+            log_error("unsupported output:%s", output);
+            throw std::invalid_argument("unsupported output format");
+        }
+    }
+
     size_t len = strlen(input);
-    if( memcmp("rtsp://", input, strlen("rtsp://")) == 0 ){
+    if( strncmp(input, "rtsp://", 7) == 0 ){
         rtsp_client_proxy_ = new RtspClientProxy(input);
         BindSource(rtsp_client_proxy_);
     }
-    else if( memcmp("rtmp://", input, strlen("rtmp://")) == 0 ){
+    else if( strncmp(input, "rtmp://", 7) == 0 ){
         rtmp_pull_client_ = new RtmpPullClient(input, FLV_RTMP);
         BindSource(rtmp_pull_client_);
     }
@@ -39,7 +57,7 @@ MediaWrapper::MediaWrapper(const char *input, const char *output, const char *en
         rtmp_pull_client_ = new RtmpPullClient(input, FLV_FILE);
         BindSource(rtmp_pull_client_);
     }
-    else if( memcmp("srt://", input, strlen("srt://")) == 0 ){
+    else if( strncmp(input, "srt://", 6) == 0 ){
         ts_demuxer_client_ = new TsDemuxerClient(input, TS_SRT);
         BindSource(ts_demuxer_client_);
     }
@@ -51,22 +69,9 @@ MediaWrapper::MediaWrapper(const char *input, const char *output, const char *en
         reader_ = new MediaReader(input);
         BindSource(reader_);
     }
-
-    len = strlen(output);
-    if( memcmp("rtmp://", output, strlen("rtmp://")) == 0 ){
-        rtmp_push_client_ = new RtmpPushClient(output, FLV_RTMP);
-    }
-    else if( len >= 4 && memcmp(output + len - 4, ".flv", 4) == 0 ){
-        rtmp_push_client_ = new RtmpPushClient(output, FLV_FILE);
-    }
-    else if( len >= 4 && memcmp(output + len - 4, ".mp4", 4) == 0 ){
-        mp4_muxer_ = new Muxer(output);
-    }
-    else if( len >= 3 && memcmp(output + len - 3, ".ts", 3) == 0 ){
-        ts_muxer_client_ = new TsMuxerClient(output, TS_FILE);
-    }
-    else if( memcmp("srt://", output, strlen("srt://")) == 0 ){
-        ts_muxer_client_ = new TsMuxerClient(output, TS_SRT);
+    else{
+        log_error("unsupported input:%s", input);
+        throw std::invalid_argument("unsupported input format");
     }
 }
 void MediaWrapper::MediaOverhandle()
@@ -128,10 +133,8 @@ void MediaWrapper::OnVideoData(VideoData data)
 #if defined(USE_NVIDIA_X86) || defined(USE_NVIDIA_ARM) || defined(USE_DVPP_MPI) || defined(USE_MPP)
         hard_decoder_->Init(device_id_, width_, height_); // dvpp nvidia mpp
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP) // || defined(DETECTION_HYGON) 海光没有视频编解码(使用软件编解码)
-        if(!eng_path_.empty()){ // 仅pipeline模式走设备指针零拷贝；pybind媒体库模式(未传模型)必须出Mat帧给回调
-            hard_decoder_->SetDeviceFlag();
-            log_debug("use device image ptr");
-        }
+        hard_decoder_->SetDeviceFlag(); // 设备指针零拷贝给推理
+        log_debug("use device image ptr");
 #endif
 #endif
     }
@@ -173,41 +176,55 @@ void MediaWrapper::OnAudioData(AudioData data)
 /**
  * 解码后音视频数据
  */
+// 媒体库模式：解码帧零拷贝投递给Python，命中返回true
+bool MediaWrapper::DeliverDecodedToPy(VideoFrame& frame)
+{
+#if defined(MCP_PYBIND)
+    if (video_cb_ == nullptr){
+        return false;
+    }
+    py::gil_scoped_acquire acquire;  // 获取 Python GIL
+    py::array_t<unsigned char> arr(
+        {frame.frame.rows, frame.frame.cols, frame.frame.channels()},  // shape
+        frame.frame.data                                   // data pointer
+    );
+
+    video_cb_(arr);
+    return true;
+#else
+    return false;
+#endif
+}
 void MediaWrapper::OnRGBData(VideoFrame frame)
 {
-    VideoFrame dec_frame = frame;
-#if defined(MCP_PYBIND)
-    if (video_cb_){
-        py::gil_scoped_acquire acquire;  // 获取 Python GIL
-        py::array_t<unsigned char> arr(
-            {dec_frame.frame.rows, dec_frame.frame.cols, dec_frame.frame.channels()},  // shape
-            dec_frame.frame.data                                   // data pointer
-        );
-
-        video_cb_(arr);
+    // 拿到解码后的图像就可以根据自己的业务需求进行处理，例如：AI识别、opencv检测、图像渲染等。
+    if (DeliverDecodedToPy(frame)) { // 媒体库模式：帧数据由Python接管，编码内容以addVideoFrame送回为准，不再向下流转
         return;
     }
-#endif
-    // 拿到解码后的图像就可以根据自己的业务需求进行处理，例如：AI识别、opencv检测、图像渲染等。
 #ifdef MCP_DETECTION
     if(context_ == nullptr){
         context_ = AddStream(static_cast<InferDataListner *>(this), width_, height_, fps_);
     }
-    if(!dec_frame.data_flag){
-        StreamPushData(dec_frame.frame, dec_frame.timestamp, context_);
+    if(!frame.data_flag){
+        StreamPushData(frame.frame, frame.timestamp, context_);
     }
     else{
-        StreamPushData(frame.device_ptr, dec_frame.timestamp, context_);
+        StreamPushData(frame.device_ptr, frame.timestamp, context_);
     }
     return;
 #endif
     // 之后再把处理后的图像进行编码
-    InitEncoder(dec_frame.frame);
-    hard_encoder_->AddVideoFrame(dec_frame.frame);
+    if(has_output_){
+        InitEncoder(frame.frame);
+        hard_encoder_->AddVideoFrame(frame.frame);
+    }
     return;
 }
 #if defined(MCP_PYBIND)
 void MediaWrapper::PyAddVideoFrame(cv::Mat frame){
+    if(!has_output_){
+        return;
+    }
     InitEncoder(frame);
     hard_encoder_->AddVideoFrame(frame);
     return;
@@ -228,10 +245,45 @@ static void DetectDraw(cv::Mat& img, DetectionInfo& info) {
         cv::putText(img, label, text, cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 255), 2);
     }
 }
+// 推理回调模式：原始帧+检测目标投递给Python；无输出时零拷贝包原指针，有输出时投递拷贝(原帧随后要被画框，避免与Python读写竞争)
+void MediaWrapper::DeliverInferToPy(cv::Mat& img, DetectionInfo& info)
+{
+#if defined(MCP_PYBIND)
+    if (det_cb_ == nullptr){
+        return;
+    }
+    py::gil_scoped_acquire acquire;  // 获取 Python GIL
+    py::array_t<unsigned char> arr;
+    if(has_output_){
+        arr = py::array_t<unsigned char>({img.rows, img.cols, img.channels()});
+        memcpy(arr.mutable_data(), img.data, img.total()*img.elemSize());
+    }
+    else{
+        arr = py::array_t<unsigned char>(
+            {img.rows, img.cols, img.channels()},  // shape
+            img.data                               // data pointer
+        );
+    }
+    py::list dets;
+    for (const auto& det : info.dets) {
+        std::string label;
+        if (det.class_id >= 0 && det.class_id < (int)info.class_names.size()) {
+            label = info.class_names[det.class_id];
+        }
+        dets.append(py::make_tuple(det.track_id, det.class_id, label, det.score,
+                                   det.box.x, det.box.y, det.box.x + det.box.width, det.box.y + det.box.height));
+    }
+    det_cb_(arr, dets);
+#endif
+}
 void MediaWrapper::OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timestamp){
     if(time_for_log_.stopTimer() >= 1000) {
         time_for_log_.startTimer();
         log_debug("pipeline delay:{}", GetCurrentTimeMs() - timestamp);
+    }
+    DeliverInferToPy(img, info); // 注册了检测回调则投递
+    if(!has_output_){
+        return;
     }
     DetectDraw(img, info);
     InitEncoder(img);
@@ -239,6 +291,22 @@ void MediaWrapper::OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timest
     return;
 }
 #endif
+// 解码PCM投递给已注册的音频回调(拷贝语义)，命中返回true
+bool MediaWrapper::DeliverAudioToPy(unsigned char* packed, int buf_len, int data_len, int spb, int channels)
+{
+#if defined(MCP_PYBIND)
+    if (audio_cb_ == nullptr){
+        return false;
+    }
+    py::gil_scoped_acquire acquire;  // 获取 Python GIL
+    py::array_t<unsigned char> arr(buf_len);
+    memcpy(arr.mutable_data(), packed, buf_len);
+    audio_cb_(arr, data_len, spb, channels);
+    return true;
+#else
+    return false;
+#endif
+}
 // FILE *fp_file = nullptr;
 // data_len是单通道当本个数 LC-AAC:1024 HE-AAC:2048
 void MediaWrapper::OnPCMData(AudioFrame frame)
@@ -248,7 +316,7 @@ void MediaWrapper::OnPCMData(AudioFrame frame)
     int64_t timestamp = frame.timestamp;
     // 拿到解码后的PCM音频根据自己的业务需求进行处理，例如语音识别、语音合成等。
     // 之后再把处理后的音频进行编码
-    if (aac_encoder_ == nullptr) {
+    if (has_output_ && aac_encoder_ == nullptr) {
         aac_encoder_ = new AACEncoder();
         // aac编码模块只接受packed模式的pcm数据
         // 和 aac_decoder_->SetResampleArg(AV_SAMPLE_FMT_S16,2,44100)保持一致即可，但如果aac_decoder_->SetResampleArg中指定了AV_SAMPLE_FMT_S16P,这里使用AV_SAMPLE_FMT_S16，数据就要转换成packed模型在送入队列
@@ -275,16 +343,15 @@ void MediaWrapper::OnPCMData(AudioFrame frame)
     } else { // packed,dst_linesize=data_len*out_spb*out_channels
         memcpy(buffer_pcm_, data[0], data_len * out_spb * dst_nb_channels);
     }
-#if defined(MCP_PYBIND)
-    if (audio_cb_){
-        py::gil_scoped_acquire acquire;  // 获取 Python GIL
-        py::array_t<unsigned char> arr(buf_len);
-        memcpy(arr.mutable_data(), buffer_pcm_, buf_len);
-        audio_cb_(arr, data_len, out_spb, dst_nb_channels);
+    // 开启python接口的时候，媒体模式和检测模式公用一个音频回调接口，媒体模式pcm要通过addAudioFrame送回；检测模式下python什么都不管由这里直接进行编码输出
+    if (DeliverAudioToPy(buffer_pcm_, buf_len, data_len, out_spb, dst_nb_channels)){
+#if !defined(MCP_DETECTION)
         return;
-    }
 #endif
-    aac_encoder_->AddPCMFrame(buffer_pcm_, buf_len);
+    }
+    if(has_output_){
+        aac_encoder_->AddPCMFrame(buffer_pcm_, buf_len);
+    }
     // if (fp_file == nullptr) {
     //     fp_file = fopen("test.pcm", "wb+");
     // }
@@ -481,6 +548,9 @@ MediaWrapper::~MediaWrapper()
         delete hard_decoder_;
         hard_decoder_ = nullptr;
     }
+#ifdef MCP_DETECTION
+    EndStream(context_); // 先停推理线程(其回调使用编码器)，再删编码器
+#endif
     if (hard_encoder_) {
         delete hard_encoder_;
         hard_encoder_ = nullptr;
@@ -509,8 +579,5 @@ MediaWrapper::~MediaWrapper()
         free(buffer_pcm_);
         buffer_pcm_ = nullptr;
     }
-#ifdef MCP_DETECTION
-    EndStream(context_);
-#endif
     log_debug("~MediaWrapper");
 }

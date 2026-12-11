@@ -34,6 +34,9 @@ using FrameCallbackFuncAudio = std::function<void(py::array_t<uint8_t>, int/*单
 #endif
 #endif
 #include "NodeFlow.h"
+#if defined(MCP_PYBIND)
+using FrameCallbackFuncDet = std::function<void(py::array_t<uint8_t>/*解码帧*/, py::list/*检测目标列表[(track_id,class_id,class_name,score,x1,y1,x2,y2)]*/)>;
+#endif
 class MediaWrapper : public MediaDataListner, public DecDataCallListner, public EncDataCallListner, public InferDataListner
 #else
 class MediaWrapper : public MediaDataListner, public DecDataCallListner, public EncDataCallListner
@@ -58,8 +61,6 @@ public:
     void OnAudioEncData(unsigned char *data, int data_len, int64_t pts);
 
     bool OverHandle() { return over_flag_; }
-    int WriteVideo2File(uint8_t *data, int len);
-    int WriteAudio2File(uint8_t *data, int len);
 
     // for nvidia
     void UseNVEnc() {use_nv_enc_flag_ = true; return;}
@@ -73,10 +74,14 @@ public:
      * 典型应用场景：
      *    C++负责视频采集(文件，实时流)、编解码加速、输出(文件，实时流)
      *    Python负责目标检测、人脸识别、行为分析等模型算法。
-     * 开启MCP_PYBIND时此项目仅作为媒体库使用，不能和DETECTION_*同时使用
+     * 可与DETECTION_*同时编译；未编译DETECTION_*时仅作为媒体库使用。
      */
     // cb：python回调函数, 接收解码图像
     void InitImgPycallback(FrameCallbackFuncVideo video_cb, FrameCallbackFuncAudio audio_cb) {video_cb_ = video_cb; audio_cb_ = audio_cb;}
+#ifdef MCP_DETECTION
+    // 推理回调模式：C++完成解码+检测+跟踪，解码帧与检测目标一起回调给Python
+    void InitDetPycallback(FrameCallbackFuncDet det_cb, FrameCallbackFuncAudio audio_cb) {det_cb_ = det_cb; audio_cb_ = audio_cb; return;}
+#endif
     // frame：python处理后的图像，用于输出到文件或推流
     void PyAddVideoFrame(cv::Mat frame);
     // packed格式的pcm音频
@@ -112,6 +117,7 @@ public:
     Muxer *mp4_muxer_ = nullptr; // MP4 requires knowing whether audio/video tracks exist in advance
     RtmpPushClient *rtmp_push_client_ = nullptr; // RTMP/FLV does not require knowing whether audio/video streams exist in advance
     TsMuxerClient *ts_muxer_client_ = nullptr; // Live streaming: No need to know in advance whether there is an audio/video stream. File: Need to know audio and video information in advance
+    bool has_output_ = false; // output为nullptr时不创建编码器、不输出，解封装/解码/回调/推理流程不变
 
     // NPU GPU DCU
     int32_t device_id_ = 0;
@@ -125,9 +131,18 @@ public:
 #if defined(MCP_PYBIND)
     FrameCallbackFuncVideo video_cb_ = nullptr;
     FrameCallbackFuncAudio audio_cb_ = nullptr;
+#ifdef MCP_DETECTION
+    FrameCallbackFuncDet det_cb_ = nullptr;
+#endif
 #endif
 private:
     void InitEncoder(const cv::Mat& init_frame);
+    // 向Python投递解码/推理数据的三个封装(命中条件见各实现处注释；非pybind编译恒false/空实现)
+    bool DeliverDecodedToPy(VideoFrame& frame);
+    bool DeliverAudioToPy(unsigned char* packed, int buf_len, int data_len, int spb, int channels);
+#ifdef MCP_DETECTION
+    void DeliverInferToPy(cv::Mat& img, DetectionInfo& info);
+#endif
     template <class T> void BindSource(T *source) {
         source->SetDataListner(static_cast<MediaDataListner *>(this), [this]() {
             return this->MediaOverhandle();

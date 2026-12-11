@@ -1,4 +1,6 @@
 # -*-coding:utf-8 -*-
+# 媒体库模式示例：C++负责采集/编解码/输出，Python负责算法(回调收帧、addVideoFrame/addAudioFrame送回)
+# 仅适用于未开DETECTION_*的pybind编译包
 import mcp_module
 import time
 import cv2
