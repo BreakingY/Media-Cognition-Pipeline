@@ -180,23 +180,28 @@
    * `./MediaCodec ../Test/test2.mp4 <mp4>/<flv>/<ts>/<srt url>/<rtmp url> <模型文件>`
 
 # python接口
-* 实时流媒体加速处理库(输入：文件/RTSP/RTMP/SRT;输出：文件/RTMP/SRT)
-* 流媒体处理库：为Python提供高性能的视频处理功能，包括音视频采集、编解码加速、帧数据交互以及实时流媒体处理。
-* 典型应用场景：C++负责视频采集(文件，实时流)、编解码加速、输出(文件，实时流)；Python负责目标检测、人脸识别、行为分析等模型算法。
-* 编译选项：`-DMCP_PYBIND=ON`时，编解码方案(`FFMPEG_SOFT/FFMPEG_NVIDIA/NVIDIA_SDK_X86/NVIDIA_SDK_ARM/DVPP_MPI/MPP`)必须开启且只能开启其中一种；视觉感知(`DETECTION_NVIDIA/DETECTION_ASCEND/DETECTION_HYGON/DETECTION_ROCKCHIP`)可以都不开，开启时也只能开启其中一种：
-   * 不开`DETECTION_*`：媒体库模式，C++负责采集/编解码/输出，Python负责算法(`registerImgcallback`注册回调)；
-    * 开启`DETECTION_*`：模型必传(不传抛异常；纯媒体库用法请使用未开`DETECTION_*`的编译包)，推理回调模式：传入模型、`registerDetcallback`注册回调，C++侧完成解码->检测+跟踪，把解码帧和检测目标列表`(track_id, class_id, class_name, score, x1, y1, x2, y2)`一起回调给Python，由Python处理业务逻辑；不传output则只回调，有output则C++侧把检测目标画在图像上后编码写入输出文件或实时流(此时回调收到的是原始帧拷贝)，示例`demo_pipeline.py`；
-* `createMcpObject(输入, output, device_id, 模型文件)`的output可不传或传None(C++侧即nullptr)：不创建编码器和输出，不做编码落盘/推流，`addVideoFrame`/`addAudioFrame`此时调用无效果(不报错)，注册的回调不受影响。
-* 如果要指定特定python版本，请参考下面命令,例如编译python3.12和python3.7
-  * `-DPython3_LIBRARY=/usr/local/lib/libpython3.12.so -DPython3_INCLUDE_DIR=/usr/local/include/python3.12 -DPython3_EXECUTABLE=/usr/local/bin/python3.12`
-  * `-DPython3_LIBRARY=/usr/local/lib/libpython3.7m.so -DPython3_INCLUDE_DIR=/usr/local/include/python3.7m -DPython3_EXECUTABLE=/usr/local/bin/python3.7`
-* 编译：
-  1. 源码编译python`./configure --enable-shared`必须添加--enable-shared参数，否则无法编译
-  2. cd build
-  3. `cmake -D<FFMPEG_SOFT/FFMPEG_NVIDIA/NVIDIA_SDK_X86/NVIDIA_SDK_ARM/DVPP_MPI/MPP>=ON <-DENABLE_SRT=ON> -DMCP_PYBIND=ON ..`
-  4. make -j
-    5. python demo.py(未开DETECTION_*的编译包)
-    6. 推理回调模式(需额外开启任一`DETECTION_*`编译): `python demo_pipeline.py <输入> <模型文件>`(只回调) / `python demo_pipeline.py <输入> <输出> <模型文件>`(回调，且C++画框后输出文件/实时流)
+* 面向Python的实时流媒体+视觉感知加速库：C++负责采集、解封装、编解码加速、检测跟踪与输出(输入/输出支持文件mp4/flv/ts、RTSP、RTMP、SRT)，Python负责业务算法。
+
+## 编译
+1. 源码编译python需`./configure --enable-shared`；指定版本加`-DPython3_LIBRARY/-DPython3_INCLUDE_DIR/-DPython3_EXECUTABLE`，例如python3.12：`-DPython3_LIBRARY=/usr/local/lib/libpython3.12.so -DPython3_INCLUDE_DIR=/usr/local/include/python3.12 -DPython3_EXECUTABLE=/usr/local/bin/python3.12`，python3.7同理换成`libpython3.7m.so`/`include/python3.7m`/`bin/python3.7`。
+2. `cd build && cmake -D<编解码方案>=ON -DMCP_PYBIND=ON <-DENABLE_SRT=ON> <-DDETECTION_*>=ON .. && make -j`：编解码方案(`FFMPEG_SOFT/FFMPEG_NVIDIA/NVIDIA_SDK_X86/NVIDIA_SDK_ARM/DVPP_MPI/MPP`)必开且仅开一种；视觉感知(`DETECTION_NVIDIA/DETECTION_ASCEND/DETECTION_HYGON/DETECTION_ROCKCHIP`)可不开，开启时也只能开一种。
+3. 运行：`mcp_module.so`与`demo*.py`同目录；程序启动时日志打印本包的编译配置(codec/detection/pybind/srt)。
+
+## 用法(模式与编译包绑定，运行时不能跨界)
+* 媒体库模式(未开`DETECTION_*`的包)：`createMcpObject(输入, 输出)`不传模型，`registerImgcallback`注册回调收解码帧/PCM，Python处理后`addVideoFrame`/`addAudioFrame`送回编码输出；输出也可传None(只取帧做算法、不编码不输出，此时`addVideoFrame`/`addAudioFrame`无效果)；示例`demo.py`(多路压测`demo_test.py`)：`python demo.py <输入>`(不输出，只回调取帧) / `python demo.py <输入> <输出>`(回调+送回编码输出)。
+* 推理回调模式(开`DETECTION_*`的包，模型必传，不传抛异常)：`createMcpObject(输入, output, device_id, 模型文件)`传入模型并`registerDetcallback`注册回调，C++完成解码->检测+跟踪，把解码帧和检测目标列表`(track_id, class_id, class_name, score, x1, y1, x2, y2)`回调给Python，由Python处理业务逻辑；不传output只回调，传output则C++把检测目标画在图像上后编码写入输出文件或实时流(此时回调收到的是原始帧拷贝)；示例`demo_pipeline.py`：`python demo_pipeline.py <输入> <模型文件>`(只回调) / `python demo_pipeline.py <输入> <输出> <模型文件>`(回调+带框输出)。
+
+## API
+* `initialization()`/`cleanUp()`：进程级初始化/退出。
+* `createMcpObject(input, output=None, device_id=0, model=None)`：output传None(或省略)则不创建编码器和输出，`addVideoFrame`/`addAudioFrame`无效果(不报错)，回调不受影响；input/output均支持文件(mp4/flv/ts)/RTSP/RTMP/SRT。
+* `registerImgcallback(obj, video_cb(img), audio_cb(pcm, data_len, spb, channels))`：媒体库模式；pcm为packed格式，`data_len`每通道sample数、`spb`每样本字节数、`channels`通道数。
+* `registerDetcallback(obj, det_cb(img, dets), audio_cb(同上))`：推理回调模式(检测包)。
+* `overHandle(obj)`：读尽返回True；`destoryMcpObject(obj)`：销毁对象。
+* `addVideoFrame(obj, img)`/`addAudioFrame(obj, pcm, data_len, spb, channels)`：媒体库模式送回编码输出。
+
+## 注意
+* 回调收到的img是解码缓冲的视图，仅回调期间有效，需保留请`.copy()`。
+* 回调在C++投递线程内同步执行且受GIL串行，重算法请在回调内只取数据、自行异步处理，避免阻塞后续帧(队列满丢帧)。
 
 # 技术交流
 * kxsun617@163.com

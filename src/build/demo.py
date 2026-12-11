@@ -3,6 +3,7 @@
 # 仅适用于未开DETECTION_*的pybind编译包
 import mcp_module
 import time
+import sys
 import cv2
 import numpy as np
 obj = None
@@ -22,10 +23,15 @@ def on_pcm(pcm, data_len, spb, channels):
     mcp_module.addAudioFrame(obj, pcm, data_len, spb, channels)
 
 if __name__ == "__main__":
-    
+    if len(sys.argv) not in (2, 3):
+        print(f"usage: python {sys.argv[0]} <input> | python {sys.argv[0]} <input> <output>")
+        sys.exit(-1)
+    input_path = sys.argv[1]
+    output_path = sys.argv[2] if len(sys.argv) == 3 else None
+
     mcp_module.initialization()
 
-    obj = mcp_module.createMcpObject("../Test/test1.mp4", "./output.mp4", 0)
+    obj = mcp_module.createMcpObject(input_path, output_path, 0)
     mcp_module.registerImgcallback(obj, on_image, on_pcm)
     while mcp_module.overHandle(obj) is False:
         time.sleep(1)
