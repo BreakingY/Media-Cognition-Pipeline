@@ -20,6 +20,7 @@
 #include "TimeMetrics.h"
 #define ALIGN(a, n) (((a) + (n) - 1) / (n) * (n))
 static constexpr int kPoolBlocks = 4; // 设备地址分支内存池块数，GPUMemPool 分配处使用
+static constexpr int kQueueMaxFrames = 4; // Mat分支队列深度上限，与设备池同深度，满则丢帧
 /// =======================
 /// Infer Data Listener
 /// =======================
@@ -260,6 +261,9 @@ public:
     /// Prefer this: move cv::Mat
     inline void Push(cv::Mat&& img, int64_t timestamp/*ms*/, QueueContext* context) {
         std::unique_lock<std::mutex> guard(mutex_);
+        if(img_list_.size() >= kQueueMaxFrames){ // 任务忙，丢帧
+            return;
+        }
         ImgPacket *packet = new ImgPacket();
         packet->img = std::move(img);
         packet->use_ptr = false;
@@ -273,6 +277,9 @@ public:
     /// Fallback: copy cv::Mat
     inline void Push(const cv::Mat& img, int64_t timestamp/*ms*/, QueueContext* context) {
         std::unique_lock<std::mutex> guard(mutex_);
+        if(img_list_.size() >= kQueueMaxFrames){ // 任务忙，丢帧
+            return;
+        }
         ImgPacket *packet = new ImgPacket();
         packet->img = img;
         packet->use_ptr = false;
