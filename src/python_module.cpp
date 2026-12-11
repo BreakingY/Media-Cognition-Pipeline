@@ -15,6 +15,7 @@ void initialization(){
     aclInit(NULL);
 #endif
     MCPSetLogLevel(spdlog::level::debug);
+    MediaWrapper::LogBuildConfig();
     return;
 }
 void cleanUp(){

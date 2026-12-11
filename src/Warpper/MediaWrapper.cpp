@@ -9,6 +9,53 @@ static int64_t GetCurrentTimeMs()
 static constexpr AVSampleFormat kPcmFmt = AV_SAMPLE_FMT_S16;
 static constexpr int kPcmChannels = 2;
 static constexpr int kPcmRate = 44100;
+static const char *CodecBuildName()
+{
+#if defined(USE_NVIDIA_X86)
+    return "NVIDIA_SDK_X86";
+#elif defined(USE_NVIDIA_ARM)
+    return "NVIDIA_SDK_ARM";
+#elif defined(USE_DVPP_MPI)
+    return "DVPP_MPI";
+#elif defined(USE_MPP)
+    return "MPP";
+#elif defined(USE_FFMPEG_NVIDIA)
+    return "FFMPEG_NVIDIA";
+#elif defined(USE_FFMPEG_SOFT)
+    return "FFMPEG_SOFT";
+#else
+    return "NONE";
+#endif
+}
+static const char *DetectBuildName()
+{
+#if defined(DETECTION_NVIDIA)
+    return "NVIDIA";
+#elif defined(DETECTION_ASCEND)
+    return "ASCEND";
+#elif defined(DETECTION_HYGON)
+    return "HYGON";
+#elif defined(DETECTION_ROCKCHIP)
+    return "ROCKCHIP";
+#else
+    return "OFF";
+#endif
+}
+void MediaWrapper::LogBuildConfig()
+{
+#if defined(MCP_PYBIND)
+    static const char *pybind_name = "ON";
+#else
+    static const char *pybind_name = "OFF";
+#endif
+#if defined(ENABLE_LIBSRT)
+    static const char *srt_name = "ON";
+#else
+    static const char *srt_name = "OFF";
+#endif
+    log_info("build config: codec:{} detection:{} pybind:{} srt:{}", CodecBuildName(), DetectBuildName(), pybind_name, srt_name);
+    return;
+}
 MediaWrapper::MediaWrapper(const char *input, const char *output, const char *eng_path, int device_id)
 {
     device_id_ = device_id;

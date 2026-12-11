@@ -61,6 +61,8 @@ public:
     void OnAudioEncData(unsigned char *data, int data_len, int64_t pts);
 
     bool OverHandle() { return over_flag_; }
+    // 打印当前编译产物的配置(编解码方案/检测后端/python接口/SRT)
+    static void LogBuildConfig();
 
     // for nvidia
     void UseNVEnc() {use_nv_enc_flag_ = true; return;}
