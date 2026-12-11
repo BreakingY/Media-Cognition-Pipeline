@@ -8,12 +8,23 @@ static int64_t GetCurrentTimeMs()
 static constexpr AVSampleFormat kPcmFmt = AV_SAMPLE_FMT_S16;
 static constexpr int kPcmChannels = 2;
 static constexpr int kPcmRate = 44100;
+/**
+ * 组装 pipeline(源->解码->感知/回调->编码->封装)。MCP_PYBIND 决定帧数据给 C++ 还是 Python，eng_path 决定是否加载检测引擎，二者正交。
+ * - 纯 C++(Test/main.cpp)：无 DETECTION_* 时解码直通编码；有 DETECTION_* 时必须传模型，帧走 检测+跟踪->画框->编码。
+ * - 仅 MCP_PYBIND(无 DETECTION_*)：恒为媒体库模式，eng_path 被忽略，解码帧一律回调给 Python，处理后 addVideoFrame/addAudioFrame 送回再编码封装。
+ * - MCP_PYBIND+DETECTION(运行时二选一，eng_path 即判据)：
+ *   a) 媒体库模式(不传模型+注册回调)：不加载引擎，解码帧出 host Mat/PCM 回调给 Python(故不开零拷贝)，
+ *      Python 处理后 addVideoFrame/addAudioFrame 送回再编码封装。
+ *   b) pipeline 模式(传模型+不注册回调)：构造时加载引擎，检测+跟踪+画框+编码+封装全在 C++ 完成，开设备指针零拷贝。
+ */
 MediaWrapper::MediaWrapper(const char *input, const char *output, const char *eng_path, int device_id)
 {
     device_id_ = device_id;
 #ifdef MCP_DETECTION
-    eng_path_ = eng_path;
-    DetectModelInit(eng_path_, device_id_);
+    if(eng_path != nullptr){ // pybind媒体库模式不传模型(None)，检测流水线模式才初始化
+        eng_path_ = eng_path;
+        DetectModelInit(eng_path_, device_id_);
+    }
 #endif
     size_t len = strlen(input);
     if( memcmp("rtsp://", input, strlen("rtsp://")) == 0 ){
@@ -117,8 +128,10 @@ void MediaWrapper::OnVideoData(VideoData data)
 #if defined(USE_NVIDIA_X86) || defined(USE_NVIDIA_ARM) || defined(USE_DVPP_MPI) || defined(USE_MPP)
         hard_decoder_->Init(device_id_, width_, height_); // dvpp nvidia mpp
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP) // || defined(DETECTION_HYGON) 海光没有视频编解码(使用软件编解码)
-        hard_decoder_->SetDeviceFlag();
-        log_debug("use device image ptr");
+        if(!eng_path_.empty()){ // 仅pipeline模式走设备指针零拷贝；pybind媒体库模式(未传模型)必须出Mat帧给回调
+            hard_decoder_->SetDeviceFlag();
+            log_debug("use device image ptr");
+        }
 #endif
 #endif
     }
@@ -172,8 +185,8 @@ void MediaWrapper::OnRGBData(VideoFrame frame)
         );
 
         video_cb_(arr);
+        return;
     }
-    return;
 #endif
     // 拿到解码后的图像就可以根据自己的业务需求进行处理，例如：AI识别、opencv检测、图像渲染等。
 #ifdef MCP_DETECTION
@@ -268,8 +281,8 @@ void MediaWrapper::OnPCMData(AudioFrame frame)
         py::array_t<unsigned char> arr(buf_len);
         memcpy(arr.mutable_data(), buffer_pcm_, buf_len);
         audio_cb_(arr, data_len, out_spb, dst_nb_channels);
+        return;
     }
-    return;
 #endif
     aac_encoder_->AddPCMFrame(buffer_pcm_, buf_len);
     // if (fp_file == nullptr) {

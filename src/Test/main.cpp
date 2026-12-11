@@ -19,7 +19,7 @@ static std::string StreamOutName(const char *output, int idx)
 
 int main(int argc, char **argv)
 {
-    spdlog::set_level(spdlog::level::debug);
+    MCPSetLogLevel(spdlog::level::debug);
     int streams = 1;
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_ASCEND) || defined(DETECTION_HYGON) || defined(DETECTION_ROCKCHIP)
     if (argc < 4) {

@@ -182,7 +182,12 @@
 * 实时流媒体加速处理库(输入：文件/RTSP/RTMP/SRT;输出：文件/RTMP/SRT)
 * 流媒体处理库：为Python提供高性能的视频处理功能，包括音视频采集、编解码加速、帧数据交互以及实时流媒体处理。
 * 典型应用场景：C++负责视频采集(文件，实时流)、编解码加速、输出(文件，实时流)；Python负责目标检测、人脸识别、行为分析等模型算法。
-* `-DMCP_PYBIND=ON`此时仅作为媒体库供python使用，无法开启`DETECTION_NVIDIA/DETECTION_ASCEND/DETECTION_HYGON/DETECTION_ROCKCHIP`
+* 编译选项：`-DMCP_PYBIND=ON`时，编解码方案(`FFMPEG_SOFT/FFMPEG_NVIDIA/NVIDIA_SDK_X86/NVIDIA_SDK_ARM/DVPP_MPI/MPP`)必须开启且只能开启其中一种；视觉感知(`DETECTION_NVIDIA/DETECTION_ASCEND/DETECTION_HYGON/DETECTION_ROCKCHIP`)可以都不开，开启时也只能开启其中一种：
+  * 不开`DETECTION_*`：只支持媒体库模式，C++负责采集/编解码/输出，Python负责算法；
+  * 开启`DETECTION_*`：支持两种用法，运行时由Python的选择决定：
+    * 媒体库模式：不传模型、`registerImgcallback`注册回调，同上；
+    * pipeline模式：`createMcpObject(输入, 输出, device_id, 模型文件)`传入模型且**不注册回调**，C++侧完成解码->检测+跟踪->画框->编码->输出的完整流水线，Python仅做生命周期管理，示例`demo_pipeline.py`；
+    * 注意：开启检测编译时，每个对象必须"传模型"或"注册回调"二选一，两者都不传行为未定义。
 * 如果要指定特定python版本，请参考下面命令,例如编译python3.12和python3.7
   * `-DPython3_LIBRARY=/usr/local/lib/libpython3.12.so -DPython3_INCLUDE_DIR=/usr/local/include/python3.12 -DPython3_EXECUTABLE=/usr/local/bin/python3.12`
   * `-DPython3_LIBRARY=/usr/local/lib/libpython3.7m.so -DPython3_INCLUDE_DIR=/usr/local/include/python3.7m -DPython3_EXECUTABLE=/usr/local/bin/python3.7`
@@ -191,7 +196,8 @@
   2. cd build
   3. `cmake -D<FFMPEG_SOFT/FFMPEG_NVIDIA/NVIDIA_SDK_X86/NVIDIA_SDK_ARM/DVPP_MPI/MPP>=ON <-DENABLE_SRT=ON> -DMCP_PYBIND=ON ..`
   4. make -j
-  5. python demo.py
+   5. python demo.py
+   6. pipeline模式(需额外开启任一`DETECTION_*`编译): `python demo_pipeline.py <输入> <输出> <模型文件>`
 
 # 技术交流
 * kxsun617@163.com

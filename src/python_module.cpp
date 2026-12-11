@@ -1,15 +1,11 @@
 #define PY_ARRAY_UNIQUE_SYMBOL pbcvt_ARRAY_API
+#include <optional>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <opencv2/opencv.hpp>
 #include "MediaWrapper.h"
 namespace py = pybind11;
-static void log_init(){
-	spdlog::set_level(spdlog::level::debug);
-	log_info("log init ok");
-    return;
-}
 static void cleanup_logger(){
 	return;
 }
@@ -18,7 +14,8 @@ void initialization(){
 #if defined(USE_DVPP_MPI) || defined(DETECTION_ASCEND)
     aclInit(NULL);
 #endif
-    log_init();
+    MCPSetLogLevel(spdlog::level::debug);
+    return;
 }
 void cleanUp(){
 #if defined(USE_DVPP_MPI) || defined(DETECTION_ASCEND)
@@ -27,8 +24,9 @@ void cleanUp(){
 #endif
     cleanup_logger();
 }
-void* createMcpObject(const char *rtsp, const char *rtmp, int device_id = 0){
-    MediaWrapper *wrapper = new MediaWrapper(rtsp, rtmp, nullptr, device_id);
+
+void* createMcpObject(const std::string &rtsp, const std::string &rtmp, int device_id, const std::optional<std::string> &model){
+    MediaWrapper *wrapper = new MediaWrapper(rtsp.c_str(), rtmp.c_str(), model.has_value() ? model->c_str() : nullptr, device_id);
     return (void *)wrapper;
 }
 
@@ -81,7 +79,7 @@ PYBIND11_MODULE(mcp_module, m) {
     m.def("initialization", &initialization);
     m.def("cleanUp", &cleanUp);
 
-	m.def("createMcpObject", &createMcpObject);
+	m.def("createMcpObject", &createMcpObject, py::arg("input"), py::arg("output"), py::arg("device_id") = 0, py::arg("model") = py::none());
     m.def("destoryMcpObject", &destoryMcpObject);
     m.def("overHandle", &overHandle);
 

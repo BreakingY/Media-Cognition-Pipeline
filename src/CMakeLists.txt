@@ -27,16 +27,6 @@ option(DETECTION_ROCKCHIP   "Enable Rockchip detection" OFF)
 # python interface
 option(MCP_PYBIND      "Enable Python binding" OFF)
 
-# Python binding mode does not use any detection module.
-if(MCP_PYBIND)
-    message(STATUS "MCP_PYBIND enabled: disable all detection modules")
-
-    set(DETECTION_NVIDIA    OFF CACHE BOOL "Disable Nvidia detection" FORCE)
-    set(DETECTION_ASCEND    OFF CACHE BOOL "Disable Ascend detection" FORCE)
-    set(DETECTION_HYGON     OFF CACHE BOOL "Disable Hygon detection" FORCE)
-    set(DETECTION_ROCKCHIP  OFF CACHE BOOL "Disable Rockchip detection" FORCE)
-endif()
-
 if(WIN32)
     # FFmpeg
     include_directories("D:/msys64/mingw64/include")
@@ -112,6 +102,9 @@ include_directories(
 # Test / wrapper
 aux_source_directory(Test TEST)
 aux_source_directory(Warpper WRAPPER)
+
+# Log
+aux_source_directory(Log LOGSRC)
 
 # Hardware codec
 aux_source_directory(HardCodec/Decoder HARDDEC)
@@ -345,6 +338,10 @@ add_library(
 
     # Core / wrapper
     ${WRAPPER}
+
+    #------ Log ------
+    ${LOGSRC}
+    #-----------------
 
     #------ input/output ------
     # Media
