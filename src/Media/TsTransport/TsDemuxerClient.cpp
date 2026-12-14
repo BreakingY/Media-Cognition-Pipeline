@@ -1,4 +1,5 @@
 #include "TsDemuxerClient.h"
+#include "time_util.h"
 extern "C" {
     #include "h264-sps.h"
     #include "h265-sps.h"
@@ -86,12 +87,7 @@ static uint8_t *get_nal(uint32_t *len, uint8_t **offset, uint8_t *start, uint32_
     *offset = p;
     return q;
 }
-static uint64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<uint64_t>(time_ms);
-}
+
 // H264/H265 of MPEG2 will carry AUD NALU
 void video_read_callback(int program_number, int stream_pid, int type, int64_t pts, int64_t dts, uint8_t *data, int data_len, void *arg){
     // printf("program_number:%d stream_pid:%d\n",program_number, stream_pid);
@@ -218,7 +214,7 @@ void video_read_callback(int program_number, int stream_pid, int type, int64_t p
         }
         client->last_timestamp_video_ = timestamp;
         timestamp -= client->start_timestamp_video_;  
-        uint64_t now = GetCurrentTimeMs();
+        uint64_t now = GetSteadyTimeMs();
         uint64_t expected = 0;
         client->start_timestamp_.compare_exchange_strong(expected, now, std::memory_order_relaxed);
         int64_t pts_now = now - client->start_timestamp_.load(std::memory_order_relaxed);
@@ -286,7 +282,7 @@ void audio_read_callback(int program_number, int stream_pid, int type, int64_t p
         remain_bytes -= res.aacFrameLength;
         
         if(client->type_ == TSMode::TS_FILE){     
-            uint64_t now = GetCurrentTimeMs();
+            uint64_t now = GetSteadyTimeMs();
             uint64_t expected = 0;
             client->start_timestamp_.compare_exchange_strong(expected, now, std::memory_order_relaxed);
             int64_t pts_now = now - client->start_timestamp_.load(std::memory_order_relaxed);

@@ -1,5 +1,6 @@
 #ifdef USE_DVPP_MPI
 #include "HardDecoder.h"
+#include "time_util.h"
 #include "dvpp_common.h"
 #include <atomic>
 static const uint64_t NANO_SECOND = UINT64_C(1000000000);
@@ -205,12 +206,7 @@ void HardVideoDecoder::InputVideoData(unsigned char *data, int data_len, int64_t
     packet_cond_.notify_one();
     return;
 }
-static uint64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<uint64_t>(time_ms);
-}
+
 
 void HardVideoDecoder::DecodeVideo(HardDataNode *data){
     hi_vdec_stream stream;

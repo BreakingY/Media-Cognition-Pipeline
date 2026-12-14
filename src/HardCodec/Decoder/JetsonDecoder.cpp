@@ -1,5 +1,6 @@
 #ifdef USE_NVIDIA_ARM
 #include "HardDecoder.h"
+#include "time_util.h"
 #include <npp.h>
 #ifndef CHECK_CUDA
 #define CHECK_CUDA(callstr)\
@@ -60,12 +61,7 @@ void HardVideoDecoder::SetFrameFetchCallback(DecDataCallListner *call_func)
     callback_ = call_func;
     return;
 }
-static uint64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<uint64_t>(time_ms);
-}
+
 void HardVideoDecoder::InputVideoData(unsigned char *data, int data_len, int64_t duration, int64_t pts)
 {
     jetson_dec_obj_->AddEsData(data, data_len, GetCurrentTimeMs());

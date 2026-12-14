@@ -1,5 +1,6 @@
 #ifdef USE_FFMPEG_NVIDIA
 #include "HardDecoder.h"
+#include "time_util.h"
 /**
  * 判断硬件解码类型支不支持，上面是通过 AVCodec 来判断的，实际上 FFmpeg 都给出了硬件类型的定义，在 AVHWDeviceType 枚举变量中。
  * enum AVHWDeviceType {
@@ -408,12 +409,7 @@ void *HardVideoDecoder::DecodeThread(void *arg)
     delete node;
     return NULL;
 }
-static int64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<int64_t>(time_ms);
-}
+
 void HardVideoDecoder::ScaleVideo(AVFrame *frame)
 {
     if (!img_convert_ctx_) {

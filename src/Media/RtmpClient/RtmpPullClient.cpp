@@ -1,14 +1,10 @@
 #include "RtmpPullClient.h"
+#include "time_util.h"
 extern "C" {
     #include "h264-sps.h"
     #include "h265-sps.h"
 }
-static uint64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<uint64_t>(time_ms);
-}
+
 void audioCallBack(enum FLVAudioType type, int profile, int sample_rate_index, int channel, int64_t timestamp, uint8_t* data, uint32_t data_len, void* arg){
     if(type != FLV_AUDIO_AAC){
         return;
@@ -48,7 +44,7 @@ void audioCallBack(enum FLVAudioType type, int profile, int sample_rate_index, i
     client->last_timestamp_audio_ = timestamp;
     timestamp -= client->start_timestamp_audio_;
     if(client->type_ == FLVMode::FLV_FILE){     
-        uint64_t now = GetCurrentTimeMs();
+        uint64_t now = GetSteadyTimeMs();
         uint64_t expected = 0;
         client->start_timestamp_.compare_exchange_strong(expected, now, std::memory_order_relaxed);
         int64_t pts = now - client->start_timestamp_.load(std::memory_order_relaxed);
@@ -131,7 +127,7 @@ void videoCallBack(enum FLVVideoType type, int64_t timestamp, uint8_t* data, uin
     client->last_timestamp_video_ = timestamp;
     timestamp -= client->start_timestamp_video_;
     if(client->type_ == FLVMode::FLV_FILE){ 
-        uint64_t now = GetCurrentTimeMs();
+        uint64_t now = GetSteadyTimeMs();
         uint64_t expected = 0;
         client->start_timestamp_.compare_exchange_strong(expected, now, std::memory_order_relaxed);
         int64_t pts = now - client->start_timestamp_.load(std::memory_order_relaxed);

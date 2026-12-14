@@ -1,5 +1,6 @@
 #ifdef USE_NVIDIA_X86
 #include "HardDecoder.h"
+#include "time_util.h"
 #include <npp.h>
 #include <atomic>
 #ifndef CHECK_CUDA
@@ -99,12 +100,7 @@ void HardVideoDecoder::InputVideoData(unsigned char *data, int data_len, int64_t
     packet_cond_.notify_one();
     return;
 }
-static uint64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<uint64_t>(time_ms);
-}
+
 void HardVideoDecoder::DecodeVideo(HardDataNode *data)
 {
     uint8_t *p_frame;

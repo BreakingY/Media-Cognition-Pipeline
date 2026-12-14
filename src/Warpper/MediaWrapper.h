@@ -35,7 +35,7 @@ using FrameCallbackFuncAudio = std::function<void(py::array_t<uint8_t>, int/*单
 #endif
 #include "NodeFlow.h"
 #if defined(MCP_PYBIND)
-using FrameCallbackFuncDet = std::function<void(py::array_t<uint8_t>/*解码帧*/, py::list/*检测目标列表[(track_id,class_id,class_name,score,x1,y1,x2,y2)]*/)>;
+using FrameCallbackFuncDet = std::function<void(py::array_t<uint8_t>/*解码帧*/, py::list/*检测目标列表[(track_id,class_id,class_name,score,x1,y1,x2,y2)]*/, int64_t/*帧时间戳ms，解码前原始数据时间戳，unix时间戳*/)>;
 #endif
 class MediaWrapper : public MediaDataListner, public DecDataCallListner, public EncDataCallListner, public InferDataListner
 #else
@@ -81,7 +81,7 @@ public:
     // cb：python回调函数, 接收解码图像
     void InitImgPycallback(FrameCallbackFuncVideo video_cb, FrameCallbackFuncAudio audio_cb) {video_cb_ = video_cb; audio_cb_ = audio_cb;}
 #ifdef MCP_DETECTION
-    // 推理回调模式：C++完成解码+检测+跟踪，解码帧与检测目标一起回调给Python
+    // 推理回调模式：C++完成解码+检测+跟踪，解码帧、检测目标与帧时间戳一起回调给Python
     void InitDetPycallback(FrameCallbackFuncDet det_cb, FrameCallbackFuncAudio audio_cb) {det_cb_ = det_cb; audio_cb_ = audio_cb; return;}
 #endif
     // frame：python处理后的图像，用于输出到文件或推流
@@ -143,7 +143,7 @@ private:
     bool DeliverDecodedToPy(VideoFrame& frame);
     bool DeliverAudioToPy(unsigned char* packed, int buf_len, int data_len, int spb, int channels);
 #ifdef MCP_DETECTION
-    void DeliverInferToPy(cv::Mat& img, DetectionInfo& info);
+    void DeliverInferToPy(cv::Mat& img, DetectionInfo& info, int64_t timestamp);
 #endif
     template <class T> void BindSource(T *source) {
         source->SetDataListner(static_cast<MediaDataListner *>(this), [this]() {

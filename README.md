@@ -189,13 +189,13 @@
 
 ## 用法(模式与编译包绑定，运行时不能跨界)
 * 媒体库模式(未开`DETECTION_*`的包)：`createMcpObject(输入, 输出)`不传模型，`registerImgcallback`注册回调收解码帧/PCM，Python处理后`addVideoFrame`/`addAudioFrame`送回编码输出；输出也可传None(只取帧做算法、不编码不输出，此时`addVideoFrame`/`addAudioFrame`无效果)；示例`demo.py`(多路压测`demo_test.py`)：`python demo.py <输入>`(不输出，只回调取帧) / `python demo.py <输入> <输出>`(回调+送回编码输出)。
-* 推理回调模式(开`DETECTION_*`的包，模型必传，不传抛异常)：`createMcpObject(输入, output, device_id, 模型文件)`传入模型并`registerDetcallback`注册回调，C++完成解码->检测+跟踪，把解码帧和检测目标列表`(track_id, class_id, class_name, score, x1, y1, x2, y2)`回调给Python，由Python处理业务逻辑；不传output只回调，传output则C++把检测目标画在图像上后编码写入输出文件或实时流(此时回调收到的是原始帧拷贝)；示例`demo_pipeline.py`：`python demo_pipeline.py <输入> <模型文件>`(只回调) / `python demo_pipeline.py <输入> <输出> <模型文件>`(回调+带框输出)。
+* 推理回调模式(开`DETECTION_*`的包，模型必传，不传抛异常)：`createMcpObject(输入, output, device_id, 模型文件)`传入模型并`registerDetcallback`注册回调，C++完成解码->检测+跟踪，把解码帧、检测目标列表`(track_id, class_id, class_name, score, x1, y1, x2, y2)`和帧时间戳(ms，unix时间戳)回调给Python，由Python处理业务逻辑；不传output只回调，传output则C++把检测目标画在图像上后编码写入输出文件或实时流(此时回调收到的是原始帧拷贝)；示例`demo_pipeline.py`：`python demo_pipeline.py <输入> <模型文件>`(只回调) / `python demo_pipeline.py <输入> <输出> <模型文件>`(回调+带框输出)。
 
 ## API
 * `initialization()`/`cleanUp()`：进程级初始化/退出。
 * `createMcpObject(input, output=None, device_id=0, model=None)`：output传None(或省略)则不创建编码器和输出，`addVideoFrame`/`addAudioFrame`无效果(不报错)，回调不受影响；input/output均支持文件(mp4/flv/ts)/RTSP/RTMP/SRT。
 * `registerImgcallback(obj, video_cb(img), audio_cb(pcm, data_len, spb, channels))`：媒体库模式；pcm为packed格式，`data_len`每通道sample数、`spb`每样本字节数、`channels`通道数。
-* `registerDetcallback(obj, det_cb(img, dets), audio_cb(同上))`：推理回调模式(检测包)。
+* `registerDetcallback(obj, det_cb(img, dets, timestamp), audio_cb(同上))`：推理回调模式(检测包)；`timestamp`为解码前原始数据时间戳(ms，unix时间戳，可换算年月日)。
 * `overHandle(obj)`：读尽返回True；`destoryMcpObject(obj)`：销毁对象。
 * `addVideoFrame(obj, img)`/`addAudioFrame(obj, pcm, data_len, spb, channels)`：媒体库模式送回编码输出。
 

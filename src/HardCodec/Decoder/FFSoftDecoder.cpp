@@ -1,5 +1,6 @@
 #ifdef USE_FFMPEG_SOFT
 #include "HardDecoder.h"
+#include "time_util.h"
 static const uint64_t NANO_SECOND = UINT64_C(1000000000);
 int HardVideoDecoder::SoftDecInit()
 {
@@ -194,12 +195,7 @@ void *HardVideoDecoder::DecodeThread(void *arg)
     delete node;
     return NULL;
 }
-static int64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<int64_t>(time_ms);
-}
+
 void HardVideoDecoder::ScaleVideo(AVFrame *frame)
 {
     if (!img_convert_ctx_) {

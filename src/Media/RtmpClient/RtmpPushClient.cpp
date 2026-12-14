@@ -1,4 +1,5 @@
 #include "RtmpPushClient.h"
+#include "time_util.h"
 static uint32_t find_start_code(uint8_t *buf, uint32_t zeros_in_startcode)
 {
     uint32_t info;
@@ -82,12 +83,7 @@ static uint8_t *get_nal(uint32_t *len, uint8_t **offset, uint8_t *start, uint32_
     *offset = p;
     return q;
 }
-static uint64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<uint64_t>(time_ms);
-}
+
 void WriteCallBack(enum FLVWriteType type, uint8_t* data, uint32_t data_len, void* arg){
     RtmpPushClient *client = (RtmpPushClient*)arg;
     bool need_send = false;
@@ -300,7 +296,7 @@ void RtmpPushClient::InputVideoData(uint8_t *data, int data_len, int64_t timesta
     packet.data = (unsigned char *)malloc(data_len);
     memcpy(packet.data, data, data_len);
     packet.data_len = data_len;
-    uint64_t now = GetCurrentTimeMs();
+    uint64_t now = GetSteadyTimeMs();
     uint64_t expected = 0;
     start_timestamp_.compare_exchange_strong(expected, now, std::memory_order_relaxed);
     packet.dts = packet.pts = now - start_timestamp_.load(std::memory_order_relaxed);
@@ -321,7 +317,7 @@ void RtmpPushClient::InputAudioData(uint8_t *data, int data_len, int64_t timesta
     packet.data = (unsigned char *)malloc(data_len);
     memcpy(packet.data, data, data_len);
     packet.data_len = data_len;
-    uint64_t now = GetCurrentTimeMs();
+    uint64_t now = GetSteadyTimeMs();
     uint64_t expected = 0;
     start_timestamp_.compare_exchange_strong(expected, now, std::memory_order_relaxed);
     packet.dts = packet.pts = now - start_timestamp_.load(std::memory_order_relaxed);

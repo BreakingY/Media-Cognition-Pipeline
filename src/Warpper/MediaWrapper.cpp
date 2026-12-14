@@ -1,11 +1,7 @@
 #include "MediaWrapper.h"
 #include <stdexcept>
-static int64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<int64_t>(time_ms);
-}
+#include "time_util.h"
+
 static constexpr AVSampleFormat kPcmFmt = AV_SAMPLE_FMT_S16;
 static constexpr int kPcmChannels = 2;
 static constexpr int kPcmRate = 44100;
@@ -292,8 +288,8 @@ static void DetectDraw(cv::Mat& img, DetectionInfo& info) {
         cv::putText(img, label, text, cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 255), 2);
     }
 }
-// 推理回调模式：原始帧+检测目标投递给Python；无输出时零拷贝包原指针，有输出时投递拷贝(原帧随后要被画框，避免与Python读写竞争)
-void MediaWrapper::DeliverInferToPy(cv::Mat& img, DetectionInfo& info)
+// 推理回调模式：原始帧+检测目标+帧时间戳投递给Python；无输出时零拷贝包原指针，有输出时投递拷贝(原帧随后要被画框，避免与Python读写竞争)
+void MediaWrapper::DeliverInferToPy(cv::Mat& img, DetectionInfo& info, int64_t timestamp)
 {
 #if defined(MCP_PYBIND)
     if (det_cb_ == nullptr){
@@ -320,7 +316,7 @@ void MediaWrapper::DeliverInferToPy(cv::Mat& img, DetectionInfo& info)
         dets.append(py::make_tuple(det.track_id, det.class_id, label, det.score,
                                    det.box.x, det.box.y, det.box.x + det.box.width, det.box.y + det.box.height));
     }
-    det_cb_(arr, dets);
+    det_cb_(arr, dets, timestamp);
 #endif
 }
 void MediaWrapper::OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timestamp){
@@ -328,7 +324,7 @@ void MediaWrapper::OnInferData(cv::Mat& img, DetectionInfo& info, int64_t timest
         time_for_log_.startTimer();
         log_debug("pipeline delay:{}", GetCurrentTimeMs() - timestamp);
     }
-    DeliverInferToPy(img, info); // 注册了检测回调则投递
+    DeliverInferToPy(img, info, timestamp); // 注册了检测回调则投递
     if(!has_output_){
         return;
     }

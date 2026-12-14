@@ -1,5 +1,6 @@
 #ifdef USE_MPP
 #include "HardDecoder.h"
+#include "time_util.h"
 #define ALIGN(a, n) (((a) + (n) - 1) / (n) * (n))
 #ifndef CHECK_MPP
 #define CHECK_MPP(callstr)\
@@ -105,12 +106,7 @@ void HardVideoDecoder::InputVideoData(unsigned char *data, int data_len, int64_t
     packet_cond_.notify_one();
     return;
 }
-static uint64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<uint64_t>(time_ms);
-}
+
 void HardVideoDecoder::DecodeVideo(HardDataNode *data)
 {
     RK_U32 pkt_done = 0;

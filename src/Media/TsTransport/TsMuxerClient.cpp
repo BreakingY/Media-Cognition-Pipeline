@@ -1,10 +1,6 @@
 #include "TsMuxerClient.h"
-static uint64_t GetCurrentTimeMs()
-{
-    auto now = std::chrono::steady_clock::now();
-    auto time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    return static_cast<uint64_t>(time_ms);
-}
+#include "time_util.h"
+
 static int time_base_convert(int64_t timestamp_ms, int sampling_rate){
     return timestamp_ms * (sampling_rate / 1000);
 }
@@ -63,7 +59,7 @@ void media_write_callback(int program_number, int stream_pid, int stream_type, u
         if (srt_sendmsg(client->sock_, reinterpret_cast<const char*>(data), data_len, -1, 0) < 0) {
             std::printf("send failed: %s\n", srt_getlasterror_str());
             client->connect_stat_ = false;
-            client->now_ = GetCurrentTimeMs();
+            client->now_ = GetSteadyTimeMs();
             if(client->last_stat_ == 0){
                 client->last_stat_ = client->now_;
             }
@@ -269,7 +265,7 @@ void TsMuxerClient::InputVideoData(uint8_t *data, int data_len, int64_t timestam
     packet.data = (unsigned char *)malloc(data_len);
     memcpy(packet.data, data, data_len);
     packet.data_len = data_len;
-    uint64_t now = GetCurrentTimeMs();
+    uint64_t now = GetSteadyTimeMs();
     uint64_t expected = 0;
     start_timestamp_.compare_exchange_strong(expected, now, std::memory_order_relaxed);
     packet.dts = packet.pts = now - start_timestamp_.load(std::memory_order_relaxed);
@@ -297,7 +293,7 @@ void TsMuxerClient::InputAudioData(uint8_t *data, int data_len, int64_t timestam
     packet.data = (unsigned char *)malloc(data_len);
     memcpy(packet.data, data, data_len);
     packet.data_len = data_len;
-    uint64_t now = GetCurrentTimeMs();
+    uint64_t now = GetSteadyTimeMs();
     uint64_t expected = 0;
     start_timestamp_.compare_exchange_strong(expected, now, std::memory_order_relaxed);
     packet.dts = packet.pts = now - start_timestamp_.load(std::memory_order_relaxed);
