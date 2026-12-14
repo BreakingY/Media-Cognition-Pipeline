@@ -99,6 +99,7 @@ void HardVideoDecoder::InputVideoData(unsigned char *data, int data_len, int64_t
     node->es_data = (unsigned char *)malloc(data_len);
     memcpy(node->es_data, data, data_len);
     node->es_data_len = data_len;
+    node->pts = pts;
 
     std::unique_lock<std::mutex> guard(packet_mutex_);
     es_packets_.push_back(node);
@@ -112,7 +113,7 @@ void HardVideoDecoder::DecodeVideo(HardDataNode *data)
     RK_U32 pkt_done = 0;
     RK_U32 pkt_eos = 0;
     MPP_RET ret;
-    mpp_packet_set_pts(packet_, GetCurrentTimeMs());
+    mpp_packet_set_pts(packet_, data->pts ? data->pts : GetCurrentTimeMs());
     mpp_packet_set_data(packet_, data->es_data);
     mpp_packet_set_size(packet_, data->es_data_len);
     mpp_packet_set_pos(packet_, data->es_data);

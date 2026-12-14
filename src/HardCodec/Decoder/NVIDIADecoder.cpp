@@ -93,6 +93,7 @@ void HardVideoDecoder::InputVideoData(unsigned char *data, int data_len, int64_t
     node->es_data = (unsigned char *)malloc(data_len);
     memcpy(node->es_data, data, data_len);
     node->es_data_len = data_len;
+    node->pts = pts;
 
     std::unique_lock<std::mutex> guard(packet_mutex_);
     es_packets_.push_back(node);
@@ -105,7 +106,7 @@ void HardVideoDecoder::DecodeVideo(HardDataNode *data)
 {
     uint8_t *p_frame;
     int n_frame_returned = 0;
-    n_frame_returned = dec_->Decode(data->es_data, data->es_data_len, CUVID_PKT_ENDOFPICTURE | CUVID_PKT_TIMESTAMP, GetCurrentTimeMs()); // CUVID_PKT_ENDOFPICTURE解码器立即输出，没有缓存，没有解码缓存时延;CUVID_PKT_TIMESTAMP返回原始时间戳
+    n_frame_returned = dec_->Decode(data->es_data, data->es_data_len, CUVID_PKT_ENDOFPICTURE | CUVID_PKT_TIMESTAMP, data->pts ? data->pts : GetCurrentTimeMs()); // CUVID_PKT_ENDOFPICTURE解码器立即输出，没有缓存，没有解码缓存时延;CUVID_PKT_TIMESTAMP返回原始时间戳
     int i_matrix = dec_->GetVideoFormatInfo().video_signal_description.matrix_coefficients;
     for (int i = 0; i < n_frame_returned; i++) {
         int64_t timestamp;

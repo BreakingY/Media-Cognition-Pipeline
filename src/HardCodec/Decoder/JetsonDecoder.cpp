@@ -64,7 +64,7 @@ void HardVideoDecoder::SetFrameFetchCallback(DecDataCallListner *call_func)
 
 void HardVideoDecoder::InputVideoData(unsigned char *data, int data_len, int64_t duration, int64_t pts)
 {
-    jetson_dec_obj_->AddEsData(data, data_len, GetCurrentTimeMs());
+    jetson_dec_obj_->AddEsData(data, data_len, pts ? pts : GetCurrentTimeMs());
     return;
 }
 void HardVideoDecoder::OnJetsonDecData(unsigned char *data, int data_len, uint64_t timestamp){

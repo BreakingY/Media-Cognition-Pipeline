@@ -31,10 +31,12 @@ extern "C" {
 typedef struct HardDataNodeSt {
     unsigned char *es_data;
     int es_data_len;
+    int64_t pts;
     HardDataNodeSt()
     {
         es_data = NULL;
         es_data_len = 0;
+        pts = 0;
     }
     virtual ~HardDataNodeSt()
     {

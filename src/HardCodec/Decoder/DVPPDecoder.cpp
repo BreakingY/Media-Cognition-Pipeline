@@ -199,6 +199,7 @@ void HardVideoDecoder::InputVideoData(unsigned char *data, int data_len, int64_t
     node->es_data = (unsigned char *)malloc(data_len);
     memcpy(node->es_data, data, data_len);
     node->es_data_len = data_len;
+    node->pts = pts;
 
     std::unique_lock<std::mutex> guard(packet_mutex_);
     es_packets_.push_back(node);
@@ -221,7 +222,7 @@ void HardVideoDecoder::DecodeVideo(HardDataNode *data){
         hi_mpi_vdec_send_stream(channel_id_, &stream, &out_pic_info, -1);
         return;
     }
-    stream.pts = GetCurrentTimeMs();
+    stream.pts = data->pts ? data->pts : GetCurrentTimeMs();
     stream.addr = (hi_u8*)in_es_buffer_; // Configure input stream address
     CHECK_ACL(aclrtMemcpy(stream.addr, in_es_buffer_size_, data->es_data, data->es_data_len, ACL_MEMCPY_HOST_TO_DEVICE));
     stream.len = data->es_data_len; // Configure input stream size

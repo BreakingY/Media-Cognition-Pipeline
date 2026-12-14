@@ -188,7 +188,7 @@ void MediaWrapper::OnVideoData(VideoData data)
     // else{
     //     type = (data.data[4] >> 1) & 0x3f;
     // }
-    hard_decoder_->InputVideoData(data.data, data.data_len, 0, 0); // 实时解码，不需要传递pts
+    hard_decoder_->InputVideoData(data.data, data.data_len, GetCurrentTimeMs(), GetCurrentTimeMs());
     return;
 }
 // width adts
