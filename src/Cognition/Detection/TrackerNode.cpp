@@ -4,7 +4,7 @@
 #include <tuple>
 TrackerNode::TrackerNode(int fps){
     if constexpr (TRACKER_TYPE == TRACKER_ALGO_OCSORT) {
-        oc_sort_tracker_ = std::make_unique<ocsort::OCSort>(0.5f, fps * 2, 3, 0.3f, 3, "iou", 0.2f, false);
+        oc_sort_tracker_ = std::make_unique<ocsort::OCSort>(0.2, 30, 0, 0.5, 3, "iou", 0.5, false);
     } else {
         byte_tracker_ = std::make_unique<byte_track::BYTETracker>(fps, fps * 2);
     }
