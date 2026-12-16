@@ -3,14 +3,26 @@
 #include "time_util.h"
 #include "dvpp_common.h"
 #include <atomic>
+#include <bitset>
 static const uint64_t NANO_SECOND = UINT64_C(1000000000);
-static std::atomic<int32_t> channel_id = {-1};
-static int32_t GetChannedId(){
-    if(channel_id >= VDEC_MAX_CHN_NUM){ // VDEC_MAX_CHN_NUM == 256
-        channel_id = -1;
+static std::mutex channel_id_mutex_;
+static std::bitset<VDEC_MAX_CHN_NUM> channel_in_use;
+static int32_t GetChannedId(){ // 互斥分配空闲通道号，防并发重号
+    std::lock_guard<std::mutex> guard(channel_id_mutex_);
+    for(int32_t i = 0; i < VDEC_MAX_CHN_NUM; ++i){
+        if(!channel_in_use.test(i)){
+            channel_in_use.set(i);
+            return i;
+        }
     }
-    channel_id++;
-    return channel_id;
+    return -1;
+}
+static void ReleaseChannedId(int32_t id){ // 关闭时归还，槽位可复用
+    if(id < 0 || id >= VDEC_MAX_CHN_NUM){
+        return;
+    }
+    std::lock_guard<std::mutex> guard(channel_id_mutex_);
+    channel_in_use.reset(id);
 }
 HardVideoDecoder::HardVideoDecoder(CODEC_TYPE codec_type)
 {
@@ -42,10 +54,11 @@ HardVideoDecoder::~HardVideoDecoder()
 void HardVideoDecoder::Stop(){
     CHECK_ACL(aclrtSetDevice(device_id_));
     abort_ = true;
+    hi_mpi_vdec_stop_recv_stream(channel_id_); // 先打断阻塞在send_stream/get_frame中的线程，避免join死锁
     send_stream_thread_id_.join();
     get_pic_thread_id_.join();
-    CHECK_DVPP_MPI(hi_mpi_vdec_stop_recv_stream(channel_id_));
     CHECK_DVPP_MPI(hi_mpi_vdec_destroy_chn(channel_id_));
+    ReleaseChannedId(channel_id_);
     while (!out_buffer_pool_.empty()) {
         void* out_buffer = out_buffer_pool_.front();
         out_buffer_pool_.pop_front();
@@ -101,6 +114,10 @@ void HardVideoDecoder::Init(int32_t device_id, int width, int height){
     chn_attr_.video_attr.temporal_mvp_en = HI_TRUE;
     chn_attr_.video_attr.tmv_buf_size = hi_vdec_get_tmv_buf_size(chn_attr_.type, width, height);
     channel_id_ = GetChannedId();
+    if(channel_id_ < 0){ // 256路全部在用
+        log_error("no free vdec channel");
+        exit(1);
+    }
     CHECK_DVPP_MPI(hi_mpi_vdec_create_chn(channel_id_, &chn_attr_));
 
     hi_vdec_chn_param chn_param;
@@ -241,6 +258,7 @@ void HardVideoDecoder::DecodeVideo(HardDataNode *data){
     int ret = hi_mpi_vdec_send_stream(channel_id_, &stream, &out_pic_info, -1);
     if(ret != HI_SUCCESS){
         log_error("hi_mpi_vdec_send_stream error");
+        PutOutAddr((void *)out_pic_info.vir_addr); // 发送失败归还输出buffer，防池耗尽停摆
     }
     return;
 }
@@ -263,12 +281,6 @@ void *HardVideoDecoder::SendStream(void *arg){
             continue;
         }
     }
-    // 刷新缓冲区
-    HardDataNode *node = new HardDataNode();
-    node->es_data = NULL;
-    node->es_data_len = 0;
-    self->DecodeVideo(node);
-    delete node;
     log_debug("SendStream Finished");
     return NULL;
 }
