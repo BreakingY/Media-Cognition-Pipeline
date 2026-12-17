@@ -419,16 +419,24 @@ void YoloDetectionNode::DetectThreadLoop(){
             ImgPacket* packet = packets[i];
             int w_align = ALIGN(packet->context->width, 16);
             int dec_image_size = w_align * packet->context->height * 3; // MPPDecoder.cpp;image_ptr_;int dst_w_align = ALIGN(width_, 16); 
+            void *src_ptr = nullptr;
             if(!packet->use_ptr){
-                log_error("ROCKCHIP detection only support device image ptr");
-                delete packet;
-                continue;
+                // cv::Mat输入：拷贝至16对齐stride的img_buffer暂存缓冲，复用同一RGA对齐源路径
+                MemAllocate(packet->context);
+                cv::Mat dst(packet->context->height, packet->context->width, CV_8UC3, packet->context->img_buffer, (size_t)w_align * 3);
+                packet->img.copyTo(dst);
+                src_ptr = packet->context->img_buffer;
+            }
+            else{
+                src_ptr = packet->device_image_ptr;
             }
             memset((char*)input_ptr_ + (size_t)i * slot_size, 114, slot_size);
             letterbox_t letterbox;
-            if(LetterBox(packet->device_image_ptr, dec_image_size, w_align, packet->context->width, packet->context->height,
+            if(LetterBox(src_ptr, dec_image_size, w_align, packet->context->width, packet->context->height,
                          (char*)input_ptr_ + (size_t)i * slot_size, (int)slot_size, input_w_, input_h_, letterbox) < 0){
-                packet->context->mempool->putAddr(packet->device_image_ptr);
+                if(packet->use_ptr && packet->context->mempool != nullptr){
+                    packet->context->mempool->putAddr(packet->device_image_ptr);
+                }
                 delete packet;
                 continue;
             }

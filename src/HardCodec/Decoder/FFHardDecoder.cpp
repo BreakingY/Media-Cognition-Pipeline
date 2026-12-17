@@ -449,6 +449,8 @@ void HardVideoDecoder::ScaleVideo(AVFrame *frame)
         }
         VideoFrame frame;
         frame.frame = frame_ret;
+        frame.device_ptr = nullptr;
+        frame.data_flag = 0;
         frame.timestamp = GetCurrentTimeMs();
         callback_->OnRGBData(frame);
     }

@@ -124,8 +124,8 @@ struct QueueContext {
     TimeMetrics time_for_log;
 /////////////////////////////////////////////////////////
 // 传入数据为cv::Mat时候用，用于把cv::Mat拷贝至设备显存
-// ROCKCHIP无此分支，因为ROCKCHIP是零拷贝并且还要处理内存对齐，所以为了减少librga内存对齐处理，直接使用下面的设备地址分支)
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON) || defined(DETECTION_ASCEND)
+// ROCKCHIP的img_buffer为主机内存(malloc)，按16对齐stride暂存后送RGA，见YoloDetectionRKNNNode.cpp
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
     void *img_buffer{nullptr};
     std::mutex mutex_buffer;
 #endif
@@ -154,8 +154,8 @@ inline QueueContext* CreateContext(InferDataListner* listener, int width, int he
     return ctx;
 }
 /////////////////////////////////////////////////////////
-// cv::Mat分支（ROCKCHIP 零拷贝无此函数）
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON) || defined(DETECTION_ASCEND)
+// cv::Mat分支
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
 inline void MemAllocate(QueueContext* ctx, int pu8_resized_w = 0, int pu8_resized_h = 0, int channel = 3){
     std::unique_lock<std::mutex> guard(ctx->mutex_buffer);
     if(ctx->img_buffer == nullptr){
@@ -163,6 +163,9 @@ inline void MemAllocate(QueueContext* ctx, int pu8_resized_w = 0, int pu8_resize
         CHECK_CUDA(cudaMalloc(&ctx->img_buffer, ctx->width * ctx->height * 3));
 #elif defined(DETECTION_ASCEND)
         CHECK_ACL(hi_mpi_dvpp_malloc(0, &ctx->img_buffer, ctx->width * ctx->height * 3));
+#elif defined(DETECTION_ROCKCHIP)
+        int w_align = ALIGN(ctx->width, 16); // 按16对齐stride暂存，匹配RGA对齐要求
+        ctx->img_buffer = malloc(w_align * ctx->height * 3);
 #endif
     }
 #if defined(DETECTION_NVIDIA)
@@ -196,15 +199,17 @@ inline void MemPoolAllocate(QueueContext* ctx){
 /////////////////////////////////////////////////////////
 inline void DestroyContext(QueueContext* ctx) {
     if(ctx){
-// img_buffer：NVIDIA / HYGON 与 ASCEND 都释放，仅 API 不同
-#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON) || defined(DETECTION_ASCEND)
+// img_buffer：NVIDIA / HYGON 与 ASCEND 都释放，仅 API 不同；ROCKCHIP为主机内存直接free
+#if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON) || defined(DETECTION_ASCEND) || defined(DETECTION_ROCKCHIP)
         if(ctx->img_buffer){
 #if defined(DETECTION_NVIDIA) || defined(DETECTION_HYGON)
             CHECK_CUDA(cudaFree(ctx->img_buffer));
 #elif defined(DETECTION_ASCEND)
             CHECK_DVPP_MPI(hi_mpi_dvpp_free(ctx->img_buffer));
-            ctx->img_buffer = NULL;
+#elif defined(DETECTION_ROCKCHIP)
+            free(ctx->img_buffer);
 #endif
+            ctx->img_buffer = nullptr;
         }
 #endif
 // pu8_resized：仅 NVIDIA 拥有该成员
